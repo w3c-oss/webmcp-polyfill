@@ -184,6 +184,9 @@ class ModelContextPolyfill extends EventTarget implements WebMCP.ModelContext {
     const registrationSignal = readAbortSignal(settings.signal);
 
     requireActiveWindow(ownerDocument);
+    // The draft checks Permissions Policy before the tool. When a cross-origin parent has to be
+    // asked, the rest of the registration waits for its answer.
+    const frames = this.#allowedFramesNow() ?? (await this.#requireFrames());
     const requireUnusedName = (): void => {
       for (const storedTool of this.#tools.values()) {
         if (storedTool.metadata.name === name) {
@@ -210,6 +213,9 @@ class ModelContextPolyfill extends EventTarget implements WebMCP.ModelContext {
     const serializedSchema = inputSchema === undefined ? undefined : serializeJSON(inputSchema);
     const serializedOutputSchema =
       outputSchema === undefined ? undefined : serializeJSON(outputSchema);
+    // A schema's toJSON() can detach the document or register a tool with this name.
+    requireActiveWindow(ownerDocument);
+    requireUnusedName();
     registrationSignal?.throwIfAborted();
     const exposedOrigins = parseOrigins(exposedTo);
 
@@ -228,11 +234,8 @@ class ModelContextPolyfill extends EventTarget implements WebMCP.ModelContext {
       exposedTo: exposedOrigins,
     };
 
-    const frames = await this.#requireFrames();
-    registrationSignal?.throwIfAborted();
-    // Another registration can complete while frame permissions are being checked.
-    requireUnusedName();
-
+    // Stored with no await since the checks. In the synchronous case this is before returning,
+    // so a later call in the same script sees the name as taken.
     return new Promise<void>((resolve, reject) => {
       // Abort unregisters this registration, never a later one with the same name, and also
       // rejects the registration if it is still pending.
@@ -454,6 +457,19 @@ class ModelContextPolyfill extends EventTarget implements WebMCP.ModelContext {
       callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
       queueTask(dispatchTool);
     });
+  }
+
+  // The bridge when its policy is known without asking another frame, or undefined.
+  #allowedFramesNow(): FrameBridge | undefined {
+    const frames = this.#frames;
+    const allowed = frames?.allowedNow();
+    if (allowed === false) {
+      throw new NativeDOMException(
+        'Access to the feature "tools" is disallowed by permissions policy.',
+        "NotAllowedError",
+      );
+    }
+    return allowed ? frames : undefined;
   }
 
   async #requireFrames(): Promise<FrameBridge> {

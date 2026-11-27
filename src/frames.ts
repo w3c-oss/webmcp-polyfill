@@ -109,6 +109,14 @@ export class FrameBridge {
     return this.#documentAllowed(this.#document);
   }
 
+  // allowed() without waiting on other frames: undefined when only a cross-origin parent can answer.
+  allowedNow(): boolean | undefined {
+    if (this.#hidden) {
+      return false;
+    }
+    return readAncestorToolsPolicy(this.#document);
+  }
+
   async getTools(fromOrigins: string[]): Promise<ToolSnapshot[]> {
     await this.#started.promise;
     const ownOrigin = this.#window.origin;

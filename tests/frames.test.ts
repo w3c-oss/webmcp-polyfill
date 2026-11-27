@@ -189,7 +189,36 @@ test("cross-origin frames require tools delegation before using the API", async 
     return Promise.all(
       [
         context.registerTool({ name: "denied", description: "Denied", execute: () => null }),
+        // The policy is checked before the tool's name.
+        context.registerTool({ name: "has space", description: "Denied", execute: () => null }),
         context.getTools(),
+      ].map((pending) =>
+        pending.then(
+          () => "resolved",
+          (error: Error) => error.name,
+        ),
+      ),
+    );
+  });
+
+  expect(result).toEqual(["NotAllowedError", "NotAllowedError", "NotAllowedError"]);
+});
+
+test("a same-origin frame without tools permission rejects before checking the tool", async ({
+  page,
+}) => {
+  const denied = await addFrame(page.mainFrame(), "denied", { allow: "tools 'none'" });
+  const result = await denied.evaluate(async () => {
+    const context = document.modelContext!;
+    const controller = new AbortController();
+    controller.abort();
+    return Promise.all(
+      [
+        context.registerTool({ name: "has space", description: "Denied", execute: () => null }),
+        context.registerTool(
+          { name: "denied", description: "Denied", execute: () => null },
+          { signal: controller.signal },
+        ),
       ].map((pending) =>
         pending.then(
           () => "resolved",
