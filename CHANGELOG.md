@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.1](https://github.com/w3c-oss/webmcp-polyfill/compare/v0.2.0...v0.2.1) (2026-11-30)
+
+
+### Features
+
+* add ModelContext.waitForToolsUntil() ([7ffe084](https://github.com/w3c-oss/webmcp-polyfill/commit/7ffe084d63a3c19a01bc8e72eba1819375c55106))
+* add ModelContext.waitForToolsUntil() ([a507b41](https://github.com/w3c-oss/webmcp-polyfill/commit/a507b4124451a5d15fa2da0007111573a66e82e0))
+
+
+### Bug Fixes
+
+* address review of waitForToolsUntil() and the WPT runner ([c3f81ed](https://github.com/w3c-oss/webmcp-polyfill/commit/c3f81ed2646f830c20ccb1b4d770f329b9d3c332))
+* clearer WPT runner failures and test name ([dd568b4](https://github.com/w3c-oss/webmcp-polyfill/commit/dd568b46b408d2ef9534983ad3c9bcda44cbc0ea))
+
 ## [0.2.0](https://github.com/w3c-oss/webmcp-polyfill/compare/v0.1.1...v0.2.0) (2026-11-23)
 
 
