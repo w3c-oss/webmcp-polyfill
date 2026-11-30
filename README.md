@@ -69,8 +69,6 @@ It installs `document.modelContext` as soon as it runs.
 
 ### Frameworks
 
-Guides for other frameworks:
-
 - [Angular](https://github.com/w3c-oss/webmcp-polyfill/blob/main/docs/frameworks/angular.md)
 - [Next.js](https://github.com/w3c-oss/webmcp-polyfill/blob/main/docs/frameworks/nextjs.md)
 
