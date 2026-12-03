@@ -1050,6 +1050,30 @@ test("rejects aborted registration and permits reusing its name", async ({ page 
   expect(outcome).toEqual(["cancel-registration", 1]);
 });
 
+test("a duplicate name from the same script rejects before an aborted signal", async ({
+  page,
+}) => {
+  await page.addScriptTag({ url: "/auto.js" });
+  const outcome = await page.evaluate(async () => {
+    const context = document.modelContext!;
+    const descriptor = { name: "b", description: "B", execute: () => null };
+    const controller = new AbortController();
+    controller.abort();
+    const first = context.registerTool(descriptor);
+    const second = context.registerTool(descriptor, { signal: controller.signal });
+    return Promise.all(
+      [first, second].map((pending) =>
+        pending.then(
+          () => "resolved",
+          (error: Error) => error.name,
+        ),
+      ),
+    );
+  });
+
+  expect(outcome).toEqual(["resolved", "InvalidStateError"]);
+});
+
 test("exposedTo rejects an untrustworthy origin and accepts a cross-origin one", async ({
   page,
 }) => {
