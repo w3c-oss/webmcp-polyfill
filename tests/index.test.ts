@@ -687,11 +687,35 @@ test("rejects invalid descriptors, duplicates and unserializable schemas", async
         "inputSchema serializes to undefined",
         { ...good, name: "undefined", inputSchema: { toJSON: () => undefined } },
       ],
+      [
+        "inputSchema serializes to a primitive",
+        { ...good, name: "primitive-schema", inputSchema: { toJSON: () => 1 } },
+      ],
+      [
+        "inputSchema serializes to null",
+        { ...good, name: "null-schema", inputSchema: { toJSON: () => null } },
+      ],
+      [
+        "inputSchema serializes to an array",
+        { ...good, name: "array-schema", inputSchema: { toJSON: () => [1] } },
+      ],
       ["outputSchema is not an object", { ...good, name: "bad-output", outputSchema: null }],
       ["outputSchema is circular", { ...good, name: "circular-output", outputSchema: circular }],
       [
         "outputSchema serializes to undefined",
         { ...good, name: "undefined-output", outputSchema: { toJSON: () => undefined } },
+      ],
+      [
+        "outputSchema serializes to a primitive",
+        { ...good, name: "primitive-output", outputSchema: { toJSON: () => "undefined" } },
+      ],
+      [
+        "outputSchema serializes to null",
+        { ...good, name: "null-output", outputSchema: { toJSON: () => null } },
+      ],
+      [
+        "outputSchema serializes to an array",
+        { ...good, name: "array-output", outputSchema: { toJSON: () => [1] } },
       ],
       ["outputSchema is a BigInt", { ...good, name: "bigint-output", outputSchema: BigInt(42) }],
     ] as const;
@@ -726,12 +750,24 @@ test("rejects invalid descriptors, duplicates and unserializable schemas", async
     ["inputSchema is not an object", "TypeError"],
     ["inputSchema is circular", "TypeError"],
     ["inputSchema serializes to undefined", "TypeError"],
+    ["inputSchema serializes to a primitive", "TypeError"],
+    ["inputSchema serializes to null", "TypeError"],
+    ["inputSchema serializes to an array", "resolved"],
     ["outputSchema is not an object", "TypeError"],
     ["outputSchema is circular", "TypeError"],
     ["outputSchema serializes to undefined", "TypeError"],
+    ["outputSchema serializes to a primitive", "TypeError"],
+    ["outputSchema serializes to null", "TypeError"],
+    ["outputSchema serializes to an array", "resolved"],
     ["outputSchema is a BigInt", "TypeError"],
   ]);
-  expect(registered).toEqual(["nbsp", "valid", "vertical-tab"]);
+  expect(registered).toEqual([
+    "array-output",
+    "array-schema",
+    "nbsp",
+    "valid",
+    "vertical-tab",
+  ]);
 });
 
 test("snapshots outputSchema, is null when absent, and does not validate results", async ({
@@ -875,15 +911,19 @@ test("rejects an unserializable outputSchema before an aborted signal", async ({
       outputSchema: { toJSON: () => "undefined" },
       execute: () => null,
     };
-    await context.registerTool(stringSchema);
+    let stringSchemaError = "";
+    try {
+      await context.registerTool(stringSchema);
+    } catch (error) {
+      stringSchemaError = error instanceof Error ? error.name : "not an error";
+    }
     const tools = await context.getTools();
-    const registered = tools.find((tool) => tool.name === "string-undefined");
     return {
       rejection,
       orderingError,
       outputSerialized,
+      stringSchemaError,
       names: tools.map((tool) => tool.name),
-      stringSchema: registered ? registered.outputSchema : "missing",
     };
   });
 
@@ -891,8 +931,8 @@ test("rejects an unserializable outputSchema before an aborted signal", async ({
     rejection: "TypeError",
     orderingError: "TypeError",
     outputSerialized: false,
-    names: ["string-undefined"],
-    stringSchema: "undefined",
+    stringSchemaError: "TypeError",
+    names: [],
   });
 });
 

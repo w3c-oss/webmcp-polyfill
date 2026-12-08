@@ -523,14 +523,24 @@ test("input that serializes to a non-object rejects before the callback runs", a
     });
 
     const tool = (await context.getTools())[0]!;
-    const name = await context.executeTool(tool, { toJSON: () => 5 }).then(
-      () => "resolved",
-      (error: Error) => error.name,
-    );
-    return [name, executions];
+    const names = [];
+    for (const input of [
+      { toJSON: () => 5 },
+      { toJSON: () => null },
+      { toJSON: () => "primitive" },
+      { toJSON: () => true },
+    ]) {
+      names.push(
+        await context.executeTool(tool, input).then(
+          () => "resolved",
+          (error: Error) => error.name,
+        ),
+      );
+    }
+    return [names, executions];
   });
 
-  expect(outcome).toEqual(["DataError", 0]);
+  expect(outcome).toEqual([["TypeError", "TypeError", "TypeError", "TypeError"], 0]);
 });
 
 test("chained calls are not slowed by nested timer clamping", async ({ page }) => {

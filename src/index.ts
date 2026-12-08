@@ -216,9 +216,8 @@ class ModelContextPolyfill extends EventTarget implements WebMCP.ModelContext {
       );
     }
     // inputSchema is serialized before outputSchema. Either failure rejects before the signal.
-    const serializedSchema = inputSchema === undefined ? undefined : serializeJSON(inputSchema);
-    const serializedOutputSchema =
-      outputSchema === undefined ? undefined : serializeJSON(outputSchema);
+    const serializedSchema = serializeToolSchema(inputSchema);
+    const serializedOutputSchema = serializeToolSchema(outputSchema);
     // A schema's toJSON() can detach the document or register a tool with this name.
     requireActiveWindow(ownerDocument);
     requireUnusedName();
@@ -330,7 +329,7 @@ class ModelContextPolyfill extends EventTarget implements WebMCP.ModelContext {
       throw new TypeError("inputObject must be an object");
     }
 
-    const serializedInput = serializeJSON(inputObject);
+    const serializedInput = serializeJSONObject(inputObject);
     const targetWindow = activeSource(target);
     if (!targetWindow) {
       throw executionError("InvalidStateError");
@@ -430,15 +429,17 @@ class ModelContextPolyfill extends EventTarget implements WebMCP.ModelContext {
         }
         toolName = storedTool.metadata.name;
 
+        // executeTool() guarantees a JSON object string; a malformed cross-frame message has no
+        // draft counterpart and rejects as OperationError.
         let input: unknown;
         try {
           input = JSON.parse(serializedInput);
         } catch {
-          rejectExecution("DataError");
+          rejectExecution("OperationError");
           return;
         }
         if (!isObject(input)) {
-          rejectExecution("DataError");
+          rejectExecution("OperationError");
           return;
         }
 
@@ -641,6 +642,20 @@ function serializeJSON(value: unknown): string {
   const result = JSON.stringify(value);
   if (result === undefined) {
     throw new TypeError("Value is not JSON-serializable");
+  }
+  return result;
+}
+
+function serializeToolSchema(schema: object | undefined): string | undefined {
+  return schema === undefined ? undefined : serializeJSONObject(schema);
+}
+
+function serializeJSONObject(value: object): string {
+  const result = serializeJSON(value);
+  // An object's toJSON() can return a JSON primitive such as 1 or null, which parses
+  // back to a non-object. Consumers parse schemas and inputs as objects, so reject here.
+  if (!isObject(JSON.parse(result))) {
+    throw new TypeError("Value must serialize to a JSON object or array");
   }
   return result;
 }

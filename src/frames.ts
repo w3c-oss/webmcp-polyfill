@@ -778,8 +778,11 @@ function parseStoredSchema(serialized: string | undefined): object | null {
   if (serialized === undefined) {
     return null;
   }
-  // SAFETY: the draft keeps whatever JSON toJSON produced; the cast matches the schema's object type.
-  return JSON.parse(serialized) as object;
+  const parsed: unknown = JSON.parse(serialized);
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new TypeError("Invalid tool schema from the frame");
+  }
+  return parsed;
 }
 
 // Another frame's reply is untrusted input.
@@ -867,14 +870,13 @@ function isWindow(value: MessageEventSource): value is Window {
   }
 }
 
-// The first four names are the draft's tool execution errors:
+// The first three names are the draft's tool execution errors:
 // https://webmachinelearning.github.io/webmcp/#tool-execution-error
 // InvalidStateError and NotAllowedError come from other executeTool() steps. Protocol failures
 // without a draft counterpart, such as a malformed reply, are reported as OperationError.
 // The messages are Chromium's: https://crrev.com/c/8546218
 const executionFailures = {
   NotFoundError: "The requested tool was not found or is not accessible.",
-  DataError: "Failed to parse tool input arguments.",
   OperationError: "Tool execution failed.",
   AbortError: "Tool execution aborted.",
   InvalidStateError: "Target frame is not accessible.",
