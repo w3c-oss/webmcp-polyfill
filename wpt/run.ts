@@ -153,7 +153,7 @@ assert.equal(results.length, 85, "Expected all 85 WebMCP testharness files at th
 assert.equal(uniqueFiles.size, results.length, "WPT repeated a test file");
 assert.equal(
   subtests.length,
-  283,
+  284,
   "WPT subtest count changed; inspect the report and expectations",
 );
 const statusCounts = { PASS: 0, FAIL: 0, TIMEOUT: 0, NOTRUN: 0, PRECONDITION_FAILED: 0 };
