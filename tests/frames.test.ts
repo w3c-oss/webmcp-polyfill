@@ -889,7 +889,7 @@ test("another frame's execution failures keep their names with fixed messages", 
     const context = document.modelContext!;
     const tool = (await context.getTools({ fromOrigins: [origin] }))[0]!;
     const results = [];
-    for (const input of [{ value: "throw" }, { value: "circular" }, { toJSON: () => 5 }]) {
+    for (const input of [{ value: "throw" }, { value: "circular" }]) {
       results.push(
         await context.executeTool(tool, input).then(
           () => "resolved",
@@ -904,7 +904,6 @@ test("another frame's execution failures keep their names with fixed messages", 
   expect(outcome).toEqual([
     "OperationError: Tool execution failed.",
     "OperationError: Tool execution failed.",
-    "DataError: Failed to parse tool input arguments.",
   ]);
 });
 

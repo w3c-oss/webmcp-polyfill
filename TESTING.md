@@ -28,7 +28,7 @@ Polyfill tests disable native WebMCP. A separate Chromium test uses
 context and its tools.
 
 WPT needs Python 3.11+ and a clean checkout at
-[`74d6562`](https://github.com/web-platform-tests/wpt/commit/74d6562a288190d1a8d3c40033a07036ecf30fa6).
+[`d5471d4`](https://github.com/web-platform-tests/wpt/commit/d5471d40cbd056185091e4bb751090e25cce196e).
 The [CI workflow](.github/workflows/release.yml) has the sparse-checkout and dependency setup.
 
 ```sh
@@ -59,10 +59,12 @@ serve, such as `javascript:` URL results, still run without the polyfill.
 Checked against [draft `eada13b`](https://github.com/webmachinelearning/webmcp/blob/eada13b575187ba9a523adc0c52e294ebdb6b597/index.bs).
 `outputSchema` follows [webmcp#254](https://github.com/webmachinelearning/webmcp/pull/254)
 (draft `6cd745a`), lifecycle event timing follows
-[webmcp#371](https://github.com/webmachinelearning/webmcp/pull/371) (draft `f2f2ae2`), and
+[webmcp#371](https://github.com/webmachinelearning/webmcp/pull/371) (draft `f2f2ae2`),
 the `Tool` interface follows [webmcp#348](https://github.com/webmachinelearning/webmcp/pull/348)
-(draft `14b6d53`), and `waitForToolsUntil()` follows
-[webmcp#373](https://github.com/webmachinelearning/webmcp/pull/373) (draft `47e2b99`); the
+(draft `14b6d53`), `waitForToolsUntil()` follows
+[webmcp#373](https://github.com/webmachinelearning/webmcp/pull/373) (draft `47e2b99`), and
+rejecting non-object schema and input JSON serializations follows
+[webmcp#410](https://github.com/webmachinelearning/webmcp/pull/410) (draft `818b5c0`); the
 other draft changes since `eada13b` are not yet reviewed. Rejecting descriptions that are empty
 after stripping leading and trailing ASCII whitespace follows the resolution of
 [webmcp#372](https://github.com/webmachinelearning/webmcp/issues/372) and the open
@@ -70,8 +72,9 @@ after stripping leading and trailing ASCII whitespace follows the resolution of
 [#65719](https://github.com/web-platform-tests/wpt/pull/65719) covers it.
 
 - **Missing APIs:** declarative forms and CSS states are not implemented. The pinned WPT
-  also covers `resumeTool()`, which is not in the draft; those
-  subtests are expected failures.
+  also covers `resumeTool()` and tentative `window.toolManager` tests
+  ([webmcp#375](https://github.com/webmachinelearning/webmcp/pull/375)), which are not in
+  the draft; those subtests are expected failures.
 - **waitForToolsUntil():** the draft's tools ready state is read only by browser agent
   observations, which the polyfill has no counterpart for, so it records no state and sets
   no timeout. It converts the argument, throws the draft's errors, and reacts to the promise,
@@ -97,7 +100,7 @@ after stripping leading and trailing ASCII whitespace follows the resolution of
   document with `NotSupportedError` ([webmcp#349](https://github.com/webmachinelearning/webmcp/issues/349)).
   WPT [`3dad33b`](https://github.com/web-platform-tests/wpt/commit/3dad33b2b3ab95240876eb2f83bd57b320da035e) follows
   Chromium, which executes it; that subtest is an expected failure.
-- **Execution errors:** failures reject with the draft's `NotFoundError`, `DataError`,
+- **Execution errors:** failures reject with the draft's `NotFoundError`,
   `OperationError`, `AbortError`, or `InvalidStateError`, with Chromium's messages.
   Failures of the polyfill's own frame messages,
   such as a malformed reply, have no draft counterpart and reject with `OperationError`.
