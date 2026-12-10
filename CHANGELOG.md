@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.2](https://github.com/w3c-oss/webmcp-polyfill/compare/v0.2.1...v0.2.2) (2026-12-10)
+
+
+### Features
+
+* reject whitespace-only tool descriptions ([e5b52c6](https://github.com/w3c-oss/webmcp-polyfill/commit/e5b52c620105d1f389d32264f2de906c5a42bb4c))
+
+
+### Bug Fixes
+
+* check the tools policy first in registerTool() ([7fce031](https://github.com/w3c-oss/webmcp-polyfill/commit/7fce0316e62c8d6edec78d166462ebb3e209c2ca))
+* check the tools policy first in registerTool() ([ffd8cbd](https://github.com/w3c-oss/webmcp-polyfill/commit/ffd8cbd44cf7e8aa1dd03dbdadc7c27e651a5be3))
+* require JSON object or array serialization for schemas and inputs ([9609b62](https://github.com/w3c-oss/webmcp-polyfill/commit/9609b62af0f16e354d4e30efff97e9b6b9fb8770))
+* require JSON object or array serialization for schemas and inputs ([bfd3a04](https://github.com/w3c-oss/webmcp-polyfill/commit/bfd3a04b6a0727ef6fbbc86e09d5548fb0f96119))
+
 ## [0.2.1](https://github.com/w3c-oss/webmcp-polyfill/compare/v0.2.0...v0.2.1) (2026-11-30)
 
 
