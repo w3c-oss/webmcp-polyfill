@@ -5,6 +5,7 @@
 
 import type { WebMCP } from "webmcp-types";
 import { activeWindow } from "./frames.js";
+import { defineInterface, isObject } from "./webidl.js";
 
 /** One registration found by getTools(), and the document that registered it. */
 export interface ToolSnapshot {
@@ -113,8 +114,7 @@ export function createTool(snapshot: ToolSnapshot): WebMCP.Tool {
 // https://webidl.spec.whatwg.org/#es-interface
 // A Tool created in any realm converts, as Web IDL allows; anything else is a TypeError.
 export function readToolState(value: unknown): ToolState {
-  const isObject = (typeof value === "object" && value !== null) || typeof value === "function";
-  if (!isObject) {
+  if (!isObject(value)) {
     throw notToolError();
   }
   const localState = ToolPolyfill.stateOf(value);
@@ -154,28 +154,7 @@ export function activeSource(state: ToolState): Window | undefined {
   return sourceDocument && activeWindow(sourceDocument) === view ? view : undefined;
 }
 
-// Web IDL exposes a non-constructible interface with enumerable prototype attributes.
-export const toolConstructor = function Tool(): never {
-  throw new TypeError("Illegal constructor");
-};
-// Preserve the public name through minification.
-Object.defineProperty(toolConstructor, "name", { value: "Tool" });
-Object.defineProperty(toolConstructor, "prototype", {
-  value: ToolPolyfill.prototype,
-  writable: false,
-});
-Object.defineProperties(ToolPolyfill.prototype, {
-  constructor: { value: toolConstructor, configurable: true, writable: true },
-  [Symbol.toStringTag]: { value: "Tool", configurable: true },
-  name: { enumerable: true },
-  title: { enumerable: true },
-  description: { enumerable: true },
-  inputSchema: { enumerable: true },
-  outputSchema: { enumerable: true },
-  source: { enumerable: true },
-  origin: { enumerable: true },
-  annotations: { enumerable: true },
-});
+export const toolConstructor = defineInterface("Tool", ToolPolyfill.prototype);
 
 // The draft holds the source weakly. Firefox refuses a WeakRef to a cross-origin WindowProxy
 // ("Permission denied to access object"), so that one is held strongly. A WindowProxy follows its
