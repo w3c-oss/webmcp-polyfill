@@ -7,7 +7,7 @@ import type { WebMCP } from "webmcp-types";
 import { toDOMString } from "./webidl.js";
 
 /**
- * Dispatched at a `ModelContext` when the execution of a tool begins.
+ * Dispatched at a `ToolManager` after a tool's execute callback is invoked.
  *
  * @see https://webmachinelearning.github.io/webmcp/#tool-activated-event
  */
@@ -28,7 +28,7 @@ export class ToolActivatedEvent extends Event implements WebMCP.ToolActivatedEve
 }
 
 /**
- * Dispatched at a `ModelContext` when the execution of a tool is cancelled.
+ * Dispatched at a `ToolManager` when the execution of a tool is cancelled.
  *
  * @see https://webmachinelearning.github.io/webmcp/#tool-cancel-event
  */

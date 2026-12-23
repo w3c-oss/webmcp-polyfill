@@ -83,23 +83,23 @@ test("event interfaces convert their arguments like Web IDL constructors", async
 
 test("lifecycle event handlers keep EventHandler semantics", async ({ page }) => {
   const outcome = await page.evaluate(() => {
-    const context = document.modelContext!;
+    const manager = window.toolManager!;
     return (["ontoolactivated", "ontoolcancel"] as const).map((name) => {
       const type = name.slice("on".length);
-      const initial = context[name];
+      const initial = manager[name];
       const receivers: unknown[] = [];
-      context[name] = function (this: unknown) {
+      manager[name] = function (this: unknown) {
         receivers.push(this);
         return false;
       };
       const event = new Event(type, { cancelable: true });
-      context.dispatchEvent(event);
-      const coerced = Reflect.set(context, name, 1) && context[name];
-      context.dispatchEvent(new Event(type));
+      manager.dispatchEvent(event);
+      const coerced = Reflect.set(manager, name, 1) && manager[name];
+      manager.dispatchEvent(new Event(type));
       return {
         initial,
         calls: receivers.length,
-        receiver: receivers[0] === context,
+        receiver: receivers[0] === manager,
         defaultPrevented: event.defaultPrevented,
         coerced,
       };
@@ -122,24 +122,24 @@ test("toolactivated follows the callback and toolcancel follows its aborted sign
 }) => {
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const order: string[] = [];
     const events: Event[] = [];
     const { promise: cancelled, resolve: observeCancel } = Promise.withResolvers<void>();
-    context.addEventListener("toolactivated", (event) => {
+    manager.addEventListener("toolactivated", (event) => {
       events.push(event);
       order.push(event.type);
     });
-    context.addEventListener("toolcancel", (event) => {
+    manager.addEventListener("toolcancel", (event) => {
       events.push(event);
       order.push(event.type);
       observeCancel();
     });
 
     const { promise: activated, resolve: observeActivation } = Promise.withResolvers<void>();
-    context.addEventListener("toolactivated", () => observeActivation(), { once: true });
-    await context.registerTool({
+    manager.addEventListener("toolactivated", () => observeActivation(), { once: true });
+    await manager.registerTool({
       name: "pending",
-      description: "Pending",
       execute(_input, { signal }) {
         order.push("callback");
         signal.addEventListener("abort", () => order.push("callback aborted"), { once: true });
@@ -149,8 +149,8 @@ test("toolactivated follows the callback and toolcancel follows its aborted sign
 
     const tool = (await context.getTools())[0]!;
     const controller = new AbortController();
-    const rejected = context
-      .executeTool(tool, {}, { signal: controller.signal })
+    const rejected = tool
+      .execute({}, { signal: controller.signal })
       .catch(() => order.push("rejected"));
     await activated;
     controller.abort();
@@ -163,7 +163,7 @@ test("toolactivated follows the callback and toolcancel follows its aborted sign
         event instanceof ToolActivatedEvent || event instanceof ToolCancelEvent
           ? event.toolName
           : null,
-        event.target === context,
+        event.target === manager,
         event.bubbles,
         event.cancelable,
         event.composed,
@@ -185,31 +185,38 @@ test("no lifecycle event fires for a call that never starts or has already settl
 }) => {
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const events: string[] = [];
-    context.ontoolactivated = (event) => events.push(`${event.type}:${event.toolName}`);
-    context.ontoolcancel = (event) => events.push(`${event.type}:${event.toolName}`);
-    await context.registerTool({ name: "done", description: "Done", execute: () => "done" });
+    manager.ontoolactivated = (event) => events.push(`${event.type}:${event.toolName}`);
+    manager.ontoolcancel = (event) => events.push(`${event.type}:${event.toolName}`);
+    await manager.registerTool({ name: "done", execute: () => "done" });
     const done = (await context.getTools())[0]!;
-    const missing = { ...done, name: "missing" };
 
     // Aborted before the dispatch task.
     const early = new AbortController();
-    const skipped = context.executeTool(done, {}, { signal: early.signal }).catch(() => null);
+    const skipped = done.execute({}, { signal: early.signal }).catch(() => null);
     early.abort();
     await skipped;
 
-    // Rejected before invocation.
-    await context.executeTool(missing, {}).catch(() => null);
+    // Unregistered before the dispatch task looks it up.
+    const registration = new AbortController();
+    await manager.registerTool(
+      { name: "removed", execute: () => "removed" },
+      { signal: registration.signal },
+    );
+    const removed = (await context.getTools()).find((tool) => tool.name === "removed")!;
+    registration.abort();
+    const removedError = await removed.execute().catch((error: Error) => error.name);
 
     // Aborted after the callback settled.
     const late = new AbortController();
-    await context.executeTool(done, {}, { signal: late.signal });
+    await done.execute({}, { signal: late.signal });
     late.abort();
 
     // The cancellation task was queued before this discovery resolves.
     await context.getTools();
-    return events;
+    return { removedError, events };
   });
 
-  expect(outcome).toEqual(["toolactivated:done"]);
+  expect(outcome).toEqual({ removedError: "NotFoundError", events: ["toolactivated:done"] });
 });

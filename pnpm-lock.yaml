@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       webmcp-types:
-        specifier: ^0.2.1
-        version: 0.2.1
+        specifier: github:MiguelsPizza/webmcp-types#1a268d9a05ea73e922b5ace3aadd4370ba3372fa
+        version: https://codeload.github.com/MiguelsPizza/webmcp-types/tar.gz/1a268d9a05ea73e922b5ace3aadd4370ba3372fa
     devDependencies:
       '@playwright/test':
         specifier: ^1.55.0
@@ -344,8 +344,9 @@ packages:
   undici-types@7.18.2:
     resolution: {integrity: sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==}
 
-  webmcp-types@0.2.1:
-    resolution: {integrity: sha512-KhOslVjfP4Oy8QvRPrsSppxiBTs3NyLU2qFPR/IWdwtsxol/o5eOj5TZQf+DXLwmz1bTQ7AliRBAVxZS0MrJWg==}
+  webmcp-types@https://codeload.github.com/MiguelsPizza/webmcp-types/tar.gz/1a268d9a05ea73e922b5ace3aadd4370ba3372fa:
+    resolution: {tarball: https://codeload.github.com/MiguelsPizza/webmcp-types/tar.gz/1a268d9a05ea73e922b5ace3aadd4370ba3372fa}
+    version: 0.2.1
 
 snapshots:
 
@@ -553,4 +554,4 @@ snapshots:
 
   undici-types@7.18.2: {}
 
-  webmcp-types@0.2.1: {}
+  webmcp-types@https://codeload.github.com/MiguelsPizza/webmcp-types/tar.gz/1a268d9a05ea73e922b5ace3aadd4370ba3372fa: {}

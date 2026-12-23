@@ -20,7 +20,7 @@ bootstrapApplication(App, appConfig).catch((err) => console.error(err));
 
 ## Register a tool
 
-`document` does not exist during server rendering. Register inside [`afterNextRender`](https://angular.dev/api/core/afterNextRender), which only runs in the browser:
+`window` does not exist during server rendering. Register inside [`afterNextRender`](https://angular.dev/api/core/afterNextRender), which only runs in the browser:
 
 ```ts
 import { Component, DestroyRef, afterNextRender, inject } from "@angular/core";
@@ -35,10 +35,18 @@ export class PageTitleTool {
     inject(DestroyRef).onDestroy(() => registration.abort());
 
     afterNextRender(() => {
-      document.modelContext?.registerTool(
+      window.toolManager?.registerTool(
         {
           name: "page-title",
-          description: "Get the title of this page",
+          naturalLanguageProperties: {
+            description: "Get the title of this page",
+            inputSchema: { type: "object" },
+            outputSchema: {
+              type: "object",
+              properties: { title: { type: "string" } },
+              required: ["title"],
+            },
+          },
           execute() {
             return { title: document.title };
           },
@@ -52,7 +60,7 @@ export class PageTitleTool {
 
 Aborting the signal unregisters the tool. [`DestroyRef`](https://angular.dev/api/core/DestroyRef) does that when the component is destroyed, for example when the user navigates to another route.
 
-`document.modelContext` is undefined outside secure contexts, so serve the app over HTTPS or from localhost.
+`window.toolManager` is undefined outside secure contexts, so serve the app over HTTPS or from localhost. It is also undefined in a browser whose native implementation registers tools on `document.modelContext`.
 
 Tool names are unique per document: `registerTool()` rejects if the name is already registered. Use this pattern in components that are on screen at most once at a time, or register from a root service instead.
 
@@ -60,8 +68,4 @@ Tool names are unique per document: `registerTool()` rejects if the name is alre
 
 Angular 22 ships its own [WebMCP support](https://angular.dev/ai/webmcp). It is experimental, so it can change outside major versions.
 
-`provideExperimentalWebMcpTools()` from `@angular/core` registers tools from the application providers. It registers them on `document.modelContext` and does not provide that object: in a browser without WebMCP it registers nothing. The two fit together. Load the polyfill in `main.ts` as above, and tools provided this way are registered through it.
-
-Angular also has `declareExperimentalWebMcpTool()` and a Signal Forms integration. See the [Angular docs](https://angular.dev/ai/webmcp) for both.
-
-Use Angular's APIs when you want Angular to manage registration for you and you accept experimental APIs. Use `document.modelContext` directly, as on this page, when you want to depend only on the WebMCP draft API.
+`provideExperimentalWebMcpTools()` and `declareExperimentalWebMcpTool()` from `@angular/core` call `document.modelContext.registerTool()`, which the draft has since moved to `window.toolManager`. This polyfill follows the draft, so with it they register nothing, without an error, until Angular follows too. Until then, register with `window.toolManager` directly, as on this page. The [Angular docs](https://angular.dev/ai/webmcp) cover both, and a Signal Forms integration.

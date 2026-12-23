@@ -53,6 +53,8 @@ try {
     "dist/model-context.d.ts",
     "dist/model-context.js",
     "dist/polyfill.js",
+    "dist/tool-manager.d.ts",
+    "dist/tool-manager.js",
     "dist/tool.d.ts",
     "dist/tool.js",
     "dist/webidl.d.ts",
@@ -71,20 +73,30 @@ try {
     `
     import '@w3c/webmcp-polyfill/auto';
 
-    const context: WebMCP.ModelContext | undefined = document.modelContext;
-    void context?.registerTool({
+    const manager: WebMCP.ToolManager | undefined = window.toolManager;
+    void manager?.registerTool({
       name: 'typed',
-      description: 'Typed',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          count: { type: 'number' },
-          options: {
-            type: 'object',
-            properties: { labels: { type: 'array', items: { type: 'string' } } },
+      naturalLanguageProperties: {
+        description: 'Typed',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            count: { type: 'number' },
+            options: {
+              type: 'object',
+              properties: { labels: { type: 'array', items: { type: 'string' } } },
+            },
           },
+          required: ['count'],
         },
-        required: ['count'],
+        outputSchema: {
+          type: 'object',
+          properties: {
+            count: { type: 'number' },
+            labels: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['count', 'labels'],
+        },
       },
       execute(input) {
         const count: number = input.count;
@@ -93,7 +105,7 @@ try {
         const invalid: string = input.count;
         // @ts-expect-error Nested labels are strings, not numbers.
         const invalidLabels: number[] | undefined = input.options?.labels;
-        return { count, labels };
+        return { count, labels: labels ?? [] };
       },
     });
 
@@ -106,21 +118,21 @@ try {
       const inputSchema: object | null = tool.inputSchema;
       // @ts-expect-error Tool attributes are read-only.
       tool.name = 'renamed';
-      const omitted: string = await context.executeTool(tool);
-      const explicitUndefined: string = await context.executeTool(tool, undefined, {
+      const omitted: string = await tool.execute();
+      const explicitUndefined: string = await tool.execute(undefined, {
         signal: new AbortController().signal,
       });
-      const result: string = await context.executeTool(tool, { count: 1 });
+      const result: string = await tool.execute({ count: 1 });
       // @ts-expect-error The current draft accepts objects, not serialized JSON.
-      await context.executeTool(tool, '{}');
+      await tool.execute('{}');
       return [result, omitted, explicitUndefined];
     }
 
-    function observe(context: WebMCP.ModelContext): ToolCancelEvent {
-      context.addEventListener('toolactivated', (event) => {
+    function observe(manager: WebMCP.ToolManager): ToolCancelEvent {
+      manager.addEventListener('toolactivated', (event) => {
         const activated: string = event.toolName;
       });
-      context.ontoolcancel = (event) => {
+      manager.ontoolcancel = (event) => {
         const cancelled: string = event.toolName;
       };
       return new ToolCancelEvent('toolcancel', { toolName: 'typed' });

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { addFrame, remoteOrigin } from "./fixtures/add-frame.js";
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
@@ -9,11 +10,15 @@ test("operations reject invalid receivers before reading arguments", async ({ pa
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
+    await manager.registerTool({ name: "x", execute: () => null });
+    const tool = (await context.getTools())[0]!;
     let reads = 0;
+    // The first member registerTool() reads, and the only one getTools() reads.
     const argument = {
-      get annotations() {
+      get execute() {
         reads++;
-        throw new Error("Read annotations before checking the receiver");
+        throw new Error("Read execute before checking the receiver");
       },
       get fromOrigins() {
         reads++;
@@ -21,14 +26,20 @@ test("operations reject invalid receivers before reading arguments", async ({ pa
       },
     };
     const errors = [];
-    const receivers = [{}, Object.create(Object.getPrototypeOf(context)), null, undefined];
-    for (const method of [
-      context.registerTool,
-      context.waitForToolsUntil,
-      context.getTools,
-      context.executeTool,
-    ]) {
-      for (const receiver of receivers) {
+    for (const [owner, method] of [
+      [manager, manager.registerTool],
+      [manager, manager.waitForToolsUntil],
+      [context, context.getTools],
+      [tool, tool.execute],
+    ] as const) {
+      // Another interface's object is as invalid a receiver as any other object.
+      const other = owner === manager ? context : manager;
+      for (const receiver of [
+        other,
+        Object.create(Object.getPrototypeOf(owner)),
+        null,
+        undefined,
+      ]) {
         try {
           await Reflect.apply(method, receiver, [argument, {}]);
           errors.push("resolved");
@@ -105,19 +116,13 @@ test("origin filters accept only potentially trustworthy origins", async ({ page
 });
 
 test("a cross-origin frame is denied without tools permission", async ({ page }) => {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        const iframe = document.createElement("iframe");
-        iframe.src = "http://127.0.0.1:8793/";
-        iframe.onload = () => resolve();
-        document.body.append(iframe);
-      }),
-  );
-  const frame = page.frames().find((candidate) => candidate.url() === "http://127.0.0.1:8793/");
-  expect(frame, "the cross-origin child frame must be attached").toBeTruthy();
-  await frame!.addScriptTag({ url: "http://127.0.0.1:8793/auto.js" });
-  const outcome = await frame!.evaluate(async () => {
+  const frame = await addFrame(page.mainFrame(), "denied", {
+    origin: remoteOrigin,
+    allow: "",
+    path: "/",
+  });
+  await frame.addScriptTag({ url: `${remoteOrigin}/auto.js` });
+  const outcome = await frame.evaluate(async () => {
     try {
       await document.modelContext!.getTools();
       return "resolved";
@@ -135,14 +140,13 @@ test("a cross-origin frame is denied without tools permission", async ({ page })
 test("registration rejects a signal option that is not an AbortSignal", async ({ page }) => {
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
-    const context = document.modelContext!;
     const results: [string, string][] = [];
-    const tool = { name: "x", description: "X", execute: () => null };
+    const tool = { name: "x", execute: () => null };
     for (const signal of [1, {}, null, "abort"]) {
       const label = JSON.stringify(signal);
       try {
         // @ts-expect-error Exercise invalid JavaScript callers at the Web IDL boundary.
-        await context.registerTool(tool, { signal });
+        await window.toolManager!.registerTool(tool, { signal });
         results.push([label, "resolved"]);
       } catch (error) {
         if (!(error instanceof Error)) {
@@ -168,12 +172,13 @@ test("an already-aborted registration signal registers nothing and fires no tool
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     let changes = 0;
     context.ontoolchange = () => changes++;
     let reason: unknown;
     try {
-      await context.registerTool(
-        { name: "x", description: "X", execute: () => null },
+      await manager.registerTool(
+        { name: "x", execute: () => null },
         { signal: AbortSignal.abort("already aborted") },
       );
     } catch (error) {
@@ -195,42 +200,44 @@ test("registration converts every dictionary member in Web IDL order", async ({ 
       reads.push(name);
       return value;
     };
-    await document.modelContext!.registerTool(
+    await window.toolManager!.registerTool(
       {
-        // @ts-expect-error Web IDL accepts undefined annotation members from JavaScript.
-        get annotations() {
-          return record("annotations", {
-            get consequentialHint() {
-              return record("consequentialHint", undefined);
-            },
-            get debugging() {
-              return record("debugging", undefined);
-            },
-            get readOnlyHint() {
-              return record("readOnlyHint", undefined);
-            },
-            get untrustedContentHint() {
-              return record("untrustedContentHint", undefined);
-            },
-          });
-        },
-        get description() {
-          return record("description", "D");
-        },
         get execute() {
           return record("execute", () => null);
-        },
-        get inputSchema() {
-          return record("inputSchema", undefined);
         },
         get name() {
           return record("name", "ordered");
         },
-        get outputSchema() {
-          return record("outputSchema", undefined);
-        },
-        get title() {
-          return record("title", "Ordered");
+        naturalLanguageProperties: {
+          // @ts-expect-error Web IDL accepts undefined annotation members from JavaScript.
+          get annotations() {
+            return record("annotations", {
+              get consequentialHint() {
+                return record("consequentialHint", undefined);
+              },
+              get debugging() {
+                return record("debugging", undefined);
+              },
+              get readOnlyHint() {
+                return record("readOnlyHint", undefined);
+              },
+              get untrustedContentHint() {
+                return record("untrustedContentHint", undefined);
+              },
+            });
+          },
+          get description() {
+            return record("description", "D");
+          },
+          get inputSchema() {
+            return record("inputSchema", { type: "object" });
+          },
+          get outputSchema() {
+            return record("outputSchema", {});
+          },
+          get title() {
+            return record("title", "Ordered");
+          },
         },
       },
       {
@@ -246,15 +253,15 @@ test("registration converts every dictionary member in Web IDL order", async ({ 
   });
 
   expect(outcome).toEqual([
+    "execute",
+    "name",
     "annotations",
     "consequentialHint",
     "debugging",
     "readOnlyHint",
     "untrustedContentHint",
     "description",
-    "execute",
     "inputSchema",
-    "name",
     "outputSchema",
     "title",
     "exposedTo",
@@ -268,6 +275,7 @@ test("origin conversion gets an iterator only once and preserves its receiver", 
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const results = [];
     for (const operation of ["registration", "discovery"]) {
       let reads = 0;
@@ -291,8 +299,8 @@ test("origin conversion gets an iterator only once and preserves its receiver", 
         },
       };
       if (operation === "registration") {
-        await context.registerTool(
-          { name: "iterable", description: "Iterable origins", execute: () => null },
+        await manager.registerTool(
+          { name: "iterable", execute: () => null },
           // @ts-expect-error Web IDL accepts iterables; the published types use arrays.
           { exposedTo: origins },
         );
@@ -315,6 +323,7 @@ test("failed origin conversion leaves the author's iterator open", async ({ page
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const results = [];
     for (const operation of ["registration", "discovery"]) {
       let closed = false;
@@ -330,8 +339,8 @@ test("failed origin conversion leaves the author's iterator open", async ({ page
       let errorName = "";
       try {
         if (operation === "registration") {
-          await context.registerTool(
-            { name: "iterable", description: "Iterable origins", execute: () => null },
+          await manager.registerTool(
+            { name: "iterable", execute: () => null },
             // @ts-expect-error Exercise an iterable with an invalid USVString item.
             { exposedTo: iterator },
           );
@@ -363,15 +372,11 @@ test("failed origin conversion leaves the author's iterator open", async ({ page
 
 test("operations on a real detached frame reject in the frame's realm", async ({ page }) => {
   // The /app iframe installs the polyfill; this document deliberately does not.
+  await addFrame(page.mainFrame(), "app", { allow: "", path: "/app" });
   const frame = await page.evaluate(async () => {
-    const iframe = document.createElement("iframe");
-    iframe.src = "/app";
-    const loaded = new Promise<void>((resolve) => {
-      iframe.onload = () => resolve();
-    });
-    document.body.append(iframe);
-    await loaded;
+    const iframe = document.querySelector("iframe")!;
     const context = iframe.contentDocument!.modelContext!;
+    const manager = iframe.contentWindow!.toolManager!;
     const tool = (await context.getTools())[0]!;
     const frameWindow = iframe.contentDocument!.defaultView!;
     const FrameException = frameWindow.DOMException;
@@ -380,12 +385,11 @@ test("operations on a real detached frame reject in the frame's realm", async ({
     const errors = [];
     for (const operation of [
       () => context.getTools(),
-      () =>
-        context.registerTool({ name: "detached", description: "Detached", execute: () => null }),
-      () => context.executeTool(tool, {}),
-      () => context.waitForToolsUntil(new Promise(() => {})),
+      () => manager.registerTool({ name: "detached", execute: () => null }),
+      () => tool.execute({}),
+      () => manager.waitForToolsUntil(new Promise(() => {})),
       // Argument conversion precedes the fully active check.
-      () => Reflect.apply(context.waitForToolsUntil, context, []),
+      () => Reflect.apply(manager.waitForToolsUntil, manager, []),
     ]) {
       try {
         await operation();
@@ -449,27 +453,14 @@ test("installs once, exposes only standard members, and keeps document identity"
       writable: descriptor.set !== undefined,
       alias: "modelContext" in navigator,
       testing: "modelContextTesting" in navigator,
-      lengths: [
-        context.registerTool.length,
-        context.waitForToolsUntil.length,
-        context.getTools.length,
-        context.executeTool.length,
-      ],
+      getToolsLength: context.getTools.length,
       constructionError,
       getterErrors,
     };
   });
   expect(result).toEqual({
     same: true,
-    members: [
-      "executeTool",
-      "getTools",
-      "ontoolactivated",
-      "ontoolcancel",
-      "ontoolchange",
-      "registerTool",
-      "waitForToolsUntil",
-    ],
+    members: ["getTools", "ontoolchange"],
     own: [],
     brand: "[object ModelContext]",
     instance: true,
@@ -478,7 +469,7 @@ test("installs once, exposes only standard members, and keeps document identity"
     writable: false,
     alias: false,
     testing: false,
-    lengths: [1, 1, 0, 1],
+    getToolsLength: 0,
     constructionError: "TypeError",
     getterErrors: ["TypeError", "TypeError", "TypeError", "TypeError", "TypeError"],
   });
@@ -498,22 +489,188 @@ test("installs once, exposes only standard members, and keeps document identity"
   expect(outcome).toEqual({ context: true, getter: true });
 });
 
+test("window.toolManager is the document's ToolManager and exposes only standard members", async ({
+  page,
+}) => {
+  await page.addScriptTag({ url: "/auto.js" });
+  const initial = await page.evaluateHandle(() => window.toolManager);
+  const result = await page.evaluate(() => {
+    const manager = window.toolManager!;
+    const constructor = "ToolManager" in window ? window.ToolManager : undefined;
+    if (typeof constructor !== "function") {
+      throw new Error("ToolManager constructor is missing");
+    }
+    // Web IDL defines the attributes of a [Global] interface on the object itself.
+    const descriptor = Object.getOwnPropertyDescriptor(window, "toolManager")!;
+    let constructionError = "";
+    try {
+      Reflect.construct(constructor, []);
+    } catch (error) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      constructionError = error.name;
+    }
+    const getterErrors = [];
+    for (const receiver of [{}, document, 1]) {
+      try {
+        descriptor.get!.call(receiver);
+        getterErrors.push("resolved");
+      } catch (error) {
+        if (!(error instanceof Error)) {
+          throw error;
+        }
+        getterErrors.push(error.name);
+      }
+    }
+    return {
+      same: manager === window.toolManager,
+      // Web IDL reads a null or undefined receiver as the realm's global object.
+      globalReceiver: [null, undefined].map(
+        (receiver) => descriptor.get!.call(receiver) === manager,
+      ),
+      isModelContext: Object.is(manager, document.modelContext),
+      members: Object.keys(Object.getPrototypeOf(manager)).sort(),
+      own: Object.keys(manager),
+      brand: Object.prototype.toString.call(manager),
+      instance: manager instanceof constructor && manager instanceof EventTarget,
+      constructorParent: Object.getPrototypeOf(constructor) === EventTarget,
+      constructorName: constructor.name,
+      attribute: [descriptor.enumerable, descriptor.configurable, descriptor.set],
+      getterName: descriptor.get!.name,
+      lengths: [manager.registerTool.length, manager.waitForToolsUntil.length],
+      constructionError,
+      getterErrors,
+    };
+  });
+  expect(result).toEqual({
+    same: true,
+    globalReceiver: [true, true],
+    isModelContext: false,
+    members: ["ontoolactivated", "ontoolcancel", "registerTool", "waitForToolsUntil"],
+    own: [],
+    brand: "[object ToolManager]",
+    instance: true,
+    constructorParent: true,
+    constructorName: "ToolManager",
+    attribute: [true, true, undefined],
+    getterName: "get toolManager",
+    lengths: [1, 1],
+    constructionError: "TypeError",
+    getterErrors: ["TypeError", "TypeError", "TypeError"],
+  });
+
+  await page.addScriptTag({ url: "/auto.js" });
+  const kept = await page.evaluate((previous) => window.toolManager === previous, initial);
+  expect(kept).toBe(true);
+});
+
+test("each window's toolManager is its own document's ToolManager, including after its frame is removed", async ({
+  page,
+}) => {
+  await page.addScriptTag({ url: "/auto.js" });
+  await addFrame(page.mainFrame(), "child", { allow: "" });
+  const outcome = await page.evaluate(async () => {
+    const iframe = document.querySelector("iframe")!;
+    const frameWindow = iframe.contentWindow!;
+    const frameManager = frameWindow.toolManager!;
+    await frameManager.registerTool({ name: "framed", execute: () => null });
+    const ownTools = await document.modelContext!.getTools();
+
+    const getToolManager = Object.getOwnPropertyDescriptor(window, "toolManager")!.get!;
+    const distinct = frameManager !== window.toolManager;
+    // This realm's getter returns another window's own ToolManager, not a second one.
+    const getter = getToolManager.call(frameWindow) === frameManager;
+    // Registering through the frame's ToolManager puts the tool in the frame document's tool map.
+    const sources = ownTools.map((tool) => tool.source === frameWindow);
+    iframe.remove();
+    return { distinct, getter, sources, detached: frameWindow.toolManager === frameManager };
+  });
+
+  expect(outcome).toEqual({ distinct: true, getter: true, sources: [true], detached: true });
+});
+
+test("a toolManager getter copied onto another window returns undefined", async ({ page }) => {
+  await page.addScriptTag({ url: "/auto.js" });
+  await addFrame(page.mainFrame(), "child", { allow: "" });
+  const copied = await page.evaluate(() => {
+    const frameWindow = frames[0]!;
+    const getToolManager = Object.getOwnPropertyDescriptor(window, "toolManager")!.get!;
+    // Defined on the frame's window, this realm's getter finds no other getter there to ask.
+    Object.defineProperty(frameWindow, "toolManager", { get: getToolManager });
+    return frameWindow.toolManager === undefined;
+  });
+
+  expect(copied).toBe(true);
+});
+
+test("window.toolManager is the new document's after the initial about:blank is navigated", async ({
+  page,
+}) => {
+  const outcome = await page.evaluate(async () => {
+    const polyfill = await (await fetch("/auto.js")).text();
+    const iframe = document.createElement("iframe");
+    iframe.src = "/frame";
+    const loaded = new Promise<void>((resolve) => {
+      iframe.onload = () => resolve();
+    });
+    document.body.append(iframe);
+    // Until /frame loads, the frame shows its initial about:blank document. HTML reuses that
+    // document's Window for /frame, so what is installed now is what /frame's script finds.
+    const frameWindow = iframe.contentWindow!;
+    const initialDocument = frameWindow.document;
+    const script = initialDocument.createElement("script");
+    script.textContent = polyfill;
+    initialDocument.head.append(script);
+    const initialManager = frameWindow.toolManager!;
+    // A property of the Window itself, which only a reused Window still has after the load.
+    Reflect.set(frameWindow, "installedBeforeLoad", true);
+    await loaded;
+
+    const manager = frameWindow.toolManager!;
+    return {
+      initialURL: initialDocument.URL,
+      sameWindow: Reflect.get(frameWindow, "installedBeforeLoad") === true,
+      newDocument: frameWindow.document !== initialDocument,
+      newManager: manager !== initialManager,
+      registration: await manager.registerTool({ name: "navigated", execute: () => null }).then(
+        () => "resolved",
+        (error: Error) => error.name,
+      ),
+    };
+  });
+
+  expect(outcome).toEqual({
+    initialURL: "about:blank",
+    sameWindow: true,
+    newDocument: true,
+    newManager: true,
+    registration: "resolved",
+  });
+});
+
 test("getTools() resolves with new, sorted Tool snapshots of registration metadata", async ({
   page,
 }) => {
   await page.addScriptTag({ url: "/auto.js" });
   const result = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const schema = { type: "object", properties: { query: { type: "string" } } };
     const annotations = { consequentialHint: true, debugging: true };
-    await context.registerTool({
+    await manager.registerTool({
       name: "z",
-      description: "Z",
-      inputSchema: schema,
-      annotations,
+      naturalLanguageProperties: {
+        description: "Z",
+        inputSchema: schema,
+        annotations,
+        outputSchema: {},
+      },
       execute: () => null,
     });
-    await context.registerTool({ name: "a", description: "A", execute: () => null });
+    // Only naturalLanguageProperties carries metadata; the same members beside it are ignored.
+    const misplaced = { name: "a", description: "A", inputSchema: {}, execute: () => null };
+    await manager.registerTool(misplaced);
     schema.properties.query.type = "number";
     annotations.consequentialHint = false;
     annotations.debugging = false;
@@ -538,6 +695,7 @@ test("getTools() resolves with new, sorted Tool snapshots of registration metada
       annotations: copied.annotations,
       empty: {
         title: empty.title,
+        description: empty.description,
         inputSchema: empty.inputSchema,
         outputSchema: empty.outputSchema,
         annotations: empty.annotations,
@@ -562,6 +720,7 @@ test("getTools() resolves with new, sorted Tool snapshots of registration metada
   });
   expect(result.empty).toEqual({
     title: "",
+    description: "",
     inputSchema: null,
     outputSchema: null,
     annotations: null,
@@ -574,7 +733,8 @@ test("Tool is a non-constructible interface with read-only attributes", async ({
   await page.addScriptTag({ url: "/auto.js" });
   const result = await page.evaluate(async () => {
     const context = document.modelContext!;
-    await context.registerTool({ name: "x", description: "X", execute: () => null });
+    const manager = window.toolManager!;
+    await manager.registerTool({ name: "x", execute: () => null });
     const [tool] = await context.getTools();
     const toolInterface = Reflect.get(window, "Tool");
     if (typeof toolInterface !== "function") {
@@ -599,6 +759,10 @@ test("Tool is a non-constructible interface with read-only attributes", async ({
       attributes: descriptors
         .filter(([, descriptor]) => descriptor.get)
         .map(([key, descriptor]) => [key, descriptor.enumerable, descriptor.set === undefined]),
+      operations: descriptors
+        .filter(([key, descriptor]) => key !== "constructor" && descriptor.value)
+        .map(([key, descriptor]) => [key, descriptor.enumerable, descriptor.value.length]),
+      symbols: Object.getOwnPropertySymbols(toolInterface.prototype).map(String),
       assigned: Reflect.set(tool!, "name", "renamed"),
       name: tool!.name,
       receivers: [{}, Object.create(toolInterface.prototype)].map((receiver) =>
@@ -623,40 +787,11 @@ test("Tool is a non-constructible interface with read-only attributes", async ({
       ["origin", true, true],
       ["annotations", true, true],
     ],
+    operations: [["execute", true, 0]],
+    symbols: ["Symbol(Symbol.toStringTag)"],
     assigned: false,
     name: "x",
     receivers: ["TypeError", "TypeError"],
-  });
-});
-
-test("script cannot change a Tool through the state its other realms read", async ({ page }) => {
-  await page.addScriptTag({ url: "/auto.js" });
-  const result = await page.evaluate(async () => {
-    const context = document.modelContext!;
-    await context.registerTool({ name: "kept", description: "Kept", execute: () => "kept" });
-    const [tool] = await context.getTools();
-    const state: unknown = Reflect.get(tool!, Symbol.for("webmcp-polyfill.tool-state"));
-    if (typeof state !== "object" || state === null) {
-      throw new Error("The cross-realm state is missing");
-    }
-    const writes = ["id", "name", "origin", "source"].map((key) => Reflect.set(state, key, "x"));
-    return {
-      frozen: Object.isFrozen(state),
-      writes,
-      name: tool!.name,
-      origin: tool!.origin,
-      source: tool!.source === window,
-      result: await context.executeTool(tool!, {}),
-    };
-  });
-
-  expect(result).toEqual({
-    frozen: true,
-    writes: [false, false, false, false],
-    name: "kept",
-    origin: "http://localhost:8793",
-    source: true,
-    result: '"kept"',
   });
 });
 
@@ -664,8 +799,15 @@ test("rejects invalid descriptors, duplicates and unserializable schemas", async
   await page.addScriptTag({ url: "/auto.js" });
   const { rejections, registered } = await page.evaluate(async () => {
     const context = document.modelContext!;
-    const good = { name: "valid", description: "Valid", execute: () => null };
-    await context.registerTool(good);
+    const manager = window.toolManager!;
+    const properties = { description: "Valid", inputSchema: { type: "object" }, outputSchema: {} };
+    const good = { name: "valid", naturalLanguageProperties: properties, execute: () => null };
+    const describedBy = (name: string, changes: object) => ({
+      ...good,
+      name,
+      naturalLanguageProperties: { ...properties, ...changes },
+    });
+    await manager.registerTool(good);
     const circular = {};
     Object.assign(circular, { self: circular });
     const cases = [
@@ -676,54 +818,66 @@ test("rejects invalid descriptors, duplicates and unserializable schemas", async
       ["name is empty", { ...good, name: "" }],
       ["name has a disallowed character", { ...good, name: "invalid name" }],
       ["name exceeds 128 characters", { ...good, name: "a".repeat(129) }],
-      ["description is empty", { ...good, name: "empty", description: "" }],
-      ["description is ASCII whitespace", { ...good, name: "blank", description: " \t\n\f\r " }],
+      [
+        "naturalLanguageProperties is not an object",
+        { ...good, name: "bad-properties", naturalLanguageProperties: 1 },
+      ],
+      // null converts to an empty dictionary, which lacks the required members.
+      [
+        "naturalLanguageProperties is null",
+        { ...good, name: "null-properties", naturalLanguageProperties: null },
+      ],
+      ["description is missing", describedBy("no-description", { description: undefined })],
+      ["description is empty", describedBy("empty", { description: "" })],
+      ["description is ASCII whitespace", describedBy("blank", { description: " \t\n\f\r " })],
       // U+000B VERTICAL TAB and U+00A0 NO-BREAK SPACE are not ASCII whitespace.
-      ["description is a vertical tab", { ...good, name: "vertical-tab", description: "\v" }],
-      ["description is a no-break space", { ...good, name: "nbsp", description: "\u00A0" }],
-      ["inputSchema is not an object", { ...good, name: "bad-schema", inputSchema: null }],
-      ["inputSchema is circular", { ...good, name: "circular", inputSchema: circular }],
+      ["description is a vertical tab", describedBy("vertical-tab", { description: "\v" })],
+      ["description is a no-break space", describedBy("nbsp", { description: "\u00A0" })],
+      ["inputSchema is missing", describedBy("no-schema", { inputSchema: undefined })],
+      ["inputSchema is not an object", describedBy("bad-schema", { inputSchema: null })],
+      ["inputSchema is circular", describedBy("circular", { inputSchema: circular })],
       [
         "inputSchema serializes to undefined",
-        { ...good, name: "undefined", inputSchema: { toJSON: () => undefined } },
+        describedBy("undefined", { inputSchema: { toJSON: () => undefined } }),
       ],
       [
         "inputSchema serializes to a primitive",
-        { ...good, name: "primitive-schema", inputSchema: { toJSON: () => 1 } },
+        describedBy("primitive-schema", { inputSchema: { toJSON: () => 1 } }),
       ],
       [
         "inputSchema serializes to null",
-        { ...good, name: "null-schema", inputSchema: { toJSON: () => null } },
+        describedBy("null-schema", { inputSchema: { toJSON: () => null } }),
       ],
       [
         "inputSchema serializes to an array",
-        { ...good, name: "array-schema", inputSchema: { toJSON: () => [1] } },
+        describedBy("array-schema", { inputSchema: { toJSON: () => [1] } }),
       ],
-      ["outputSchema is not an object", { ...good, name: "bad-output", outputSchema: null }],
-      ["outputSchema is circular", { ...good, name: "circular-output", outputSchema: circular }],
+      ["outputSchema is missing", describedBy("no-output", { outputSchema: undefined })],
+      ["outputSchema is not an object", describedBy("bad-output", { outputSchema: null })],
+      ["outputSchema is circular", describedBy("circular-output", { outputSchema: circular })],
       [
         "outputSchema serializes to undefined",
-        { ...good, name: "undefined-output", outputSchema: { toJSON: () => undefined } },
+        describedBy("undefined-output", { outputSchema: { toJSON: () => undefined } }),
       ],
       [
         "outputSchema serializes to a primitive",
-        { ...good, name: "primitive-output", outputSchema: { toJSON: () => "undefined" } },
+        describedBy("primitive-output", { outputSchema: { toJSON: () => "undefined" } }),
       ],
       [
         "outputSchema serializes to null",
-        { ...good, name: "null-output", outputSchema: { toJSON: () => null } },
+        describedBy("null-output", { outputSchema: { toJSON: () => null } }),
       ],
       [
         "outputSchema serializes to an array",
-        { ...good, name: "array-output", outputSchema: { toJSON: () => [1] } },
+        describedBy("array-output", { outputSchema: { toJSON: () => [1] } }),
       ],
-      ["outputSchema is a BigInt", { ...good, name: "bigint-output", outputSchema: BigInt(42) }],
+      ["outputSchema is a BigInt", describedBy("bigint-output", { outputSchema: BigInt(42) })],
     ] as const;
     const results: [string, string][] = [];
     for (const [label, descriptor] of cases) {
       try {
         // @ts-expect-error Exercise invalid JavaScript callers at the Web IDL boundary.
-        await context.registerTool(descriptor);
+        await manager.registerTool(descriptor);
         results.push([label, "resolved"]);
       } catch (error) {
         if (!(error instanceof Error)) {
@@ -743,16 +897,21 @@ test("rejects invalid descriptors, duplicates and unserializable schemas", async
     ["name is empty", "InvalidStateError"],
     ["name has a disallowed character", "InvalidStateError"],
     ["name exceeds 128 characters", "InvalidStateError"],
+    ["naturalLanguageProperties is not an object", "TypeError"],
+    ["naturalLanguageProperties is null", "TypeError"],
+    ["description is missing", "TypeError"],
     ["description is empty", "InvalidStateError"],
     ["description is ASCII whitespace", "InvalidStateError"],
     ["description is a vertical tab", "resolved"],
     ["description is a no-break space", "resolved"],
+    ["inputSchema is missing", "TypeError"],
     ["inputSchema is not an object", "TypeError"],
     ["inputSchema is circular", "TypeError"],
     ["inputSchema serializes to undefined", "TypeError"],
     ["inputSchema serializes to a primitive", "TypeError"],
     ["inputSchema serializes to null", "TypeError"],
     ["inputSchema serializes to an array", "resolved"],
+    ["outputSchema is missing", "TypeError"],
     ["outputSchema is not an object", "TypeError"],
     ["outputSchema is circular", "TypeError"],
     ["outputSchema serializes to undefined", "TypeError"],
@@ -770,47 +929,29 @@ test("rejects invalid descriptors, duplicates and unserializable schemas", async
   ]);
 });
 
-test("snapshots outputSchema, is null when absent, and does not validate results", async ({
-  page,
-}) => {
+test("outputSchema is a snapshot and does not validate results", async ({ page }) => {
   await page.addScriptTag({ url: "/auto.js" });
   const result = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const inputSchema = { type: "object", properties: { query: { type: "string" } } };
     const outputSchema = {
       type: "object",
       properties: { result: { type: "string", description: "The result string" } },
       required: ["result"],
     };
-    // Declared as ModelContextTool: the result deliberately does not match outputSchema.
-    const shaped: WebMCP.ModelContextTool = {
+    // Declared as ToolManagerTool: the result deliberately does not match outputSchema.
+    const shaped: WebMCP.ToolManagerTool = {
       name: "shaped",
-      description: "Shaped",
-      inputSchema,
-      outputSchema,
+      naturalLanguageProperties: { description: "Shaped", inputSchema, outputSchema },
       execute: () => "not an object",
     };
-    await context.registerTool(shaped);
-    const outputOnly = {
-      name: "output-only",
-      description: "Output only",
-      outputSchema: {
-        type: "object",
-        properties: { result: { type: "string", description: "The result string" } },
-        required: ["result"],
-      },
-      execute: () => ({ result: "hello" }),
-    };
-    await context.registerTool(outputOnly);
-    await context.registerTool({ name: "plain", description: "Plain", execute: () => null });
+    await manager.registerTool(shaped);
     inputSchema.properties.query.type = "number";
     outputSchema.properties.result.type = "number";
     outputSchema.required.push("extra");
 
-    const tools = await context.getTools();
-    const outputTool = tools[0]!;
-    const plain = tools[1]!;
-    const shapedTool = tools[2]!;
+    const shapedTool = (await context.getTools())[0]!;
     const returnedOutput = shapedTool.outputSchema;
     if (
       typeof returnedOutput !== "object" ||
@@ -828,27 +969,14 @@ test("snapshots outputSchema, is null when absent, and does not validate results
       throw new Error("shaped outputSchema has no result property");
     }
     Reflect.set(resultProperty, "type", "boolean");
-    const again = await context.getTools();
-    const copied = again[2]!;
+    const copied = (await context.getTools())[0]!;
     return {
-      names: tools.map((tool) => tool.name),
-      plainOutput: plain.outputSchema,
-      outputOnlyInput: outputTool.inputSchema,
-      outputOnly: outputTool.outputSchema,
       shapedInput: copied.inputSchema,
       shapedOutput: copied.outputSchema,
-      execution: await context.executeTool(shapedTool, {}),
+      execution: await shapedTool.execute({}),
     };
   });
 
-  expect(result.names).toEqual(["output-only", "plain", "shaped"]);
-  expect(result.plainOutput).toBeNull();
-  expect(result.outputOnlyInput).toBeNull();
-  expect(result.outputOnly).toEqual({
-    type: "object",
-    properties: { result: { type: "string", description: "The result string" } },
-    required: ["result"],
-  });
   expect(result.shapedInput).toEqual({
     type: "object",
     properties: { query: { type: "string" } },
@@ -865,17 +993,21 @@ test("rejects an unserializable outputSchema before an aborted signal", async ({
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const circular: Record<string, unknown> = {};
     circular.self = circular;
-    const invalid: WebMCP.ModelContextTool = {
+    const invalid: WebMCP.ToolManagerTool = {
       name: "aborted-output",
-      description: "Aborted output",
-      outputSchema: { type: "object", properties: { prop: circular } },
+      naturalLanguageProperties: {
+        description: "Aborted output",
+        inputSchema: { type: "object" },
+        outputSchema: { type: "object", properties: { prop: circular } },
+      },
       execute: () => null,
     };
     let rejection: unknown;
     try {
-      await context.registerTool(invalid, { signal: AbortSignal.abort("aborted") });
+      await manager.registerTool(invalid, { signal: AbortSignal.abort("aborted") });
       rejection = "resolved";
     } catch (error) {
       rejection = error instanceof Error ? error.name : error;
@@ -884,36 +1016,41 @@ test("rejects an unserializable outputSchema before an aborted signal", async ({
     let outputSerialized = false;
     const ordering = {
       name: "ordering",
-      description: "Ordering",
-      inputSchema: {
-        toJSON() {
-          throw new TypeError("bad input schema");
+      naturalLanguageProperties: {
+        description: "Ordering",
+        inputSchema: {
+          toJSON() {
+            throw new TypeError("bad input schema");
+          },
         },
-      },
-      outputSchema: {
-        toJSON() {
-          outputSerialized = true;
-          return {};
+        outputSchema: {
+          toJSON() {
+            outputSerialized = true;
+            return {};
+          },
         },
       },
       execute: () => null,
     };
     let orderingError = "";
     try {
-      await context.registerTool(ordering);
+      await manager.registerTool(ordering);
     } catch (error) {
       orderingError = error instanceof Error ? error.name : "not an error";
     }
 
     const stringSchema = {
       name: "string-undefined",
-      description: "String undefined",
-      outputSchema: { toJSON: () => "undefined" },
+      naturalLanguageProperties: {
+        description: "String undefined",
+        inputSchema: { type: "object" },
+        outputSchema: { toJSON: () => "undefined" },
+      },
       execute: () => null,
     };
     let stringSchemaError = "";
     try {
-      await context.registerTool(stringSchema);
+      await manager.registerTool(stringSchema);
     } catch (error) {
       stringSchemaError = error instanceof Error ? error.name : "not an error";
     }
@@ -941,24 +1078,29 @@ test("uses dictionary coercion without retaining or binding the tool object", as
   const result = await page.evaluate(async () => {
     "use strict";
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const descriptor = {
       name: 123,
-      title: "\ud800",
-      description: true,
-      annotations: { readOnlyHint: 1 },
+      naturalLanguageProperties: {
+        title: "\ud800",
+        description: true,
+        annotations: { readOnlyHint: 1 },
+        inputSchema: { type: "object" },
+        outputSchema: {},
+      },
       execute() {
         return this === undefined;
       },
     };
     // @ts-expect-error Web IDL coerces the deliberately non-string fields.
-    await context.registerTool(descriptor);
+    await manager.registerTool(descriptor);
     const tool = (await context.getTools())[0]!;
     return {
       name: tool.name,
       title: tool.title,
       description: tool.description,
       annotations: tool.annotations,
-      result: await context.executeTool(tool, {}),
+      result: await tool.execute({}),
     };
   });
   expect(result).toEqual({
@@ -981,11 +1123,12 @@ test("queues toolchange and resolves registration after notification; abort unre
   await page.addScriptTag({ url: "/auto.js" });
   const result = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const registration = new AbortController();
     const events: string[] = [];
     context.ontoolchange = () => events.push("change");
-    const pending = context.registerTool(
-      { name: "x", description: "X", execute: () => null },
+    const pending = manager.registerTool(
+      { name: "x", execute: () => null },
       { signal: registration.signal },
     );
     events.push("sync");
@@ -1007,13 +1150,14 @@ test("ontoolchange ignores a handler's own call property", async ({ page }) => {
   await page.addScriptTag({ url: "/auto.js" });
   const events = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const notifications: string[] = [];
     context.ontoolchange = function (event) {
       notifications.push(this === context ? event.type : "wrong receiver");
     };
     Object.defineProperty(context.ontoolchange, "call", { value: null });
 
-    await context.registerTool({ name: "event", description: "Event", execute: () => null });
+    await manager.registerTool({ name: "event", execute: () => null });
     return notifications;
   });
 
@@ -1026,12 +1170,13 @@ test("ontoolchange keeps a non-callable object and treats other values as null",
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const failures: string[] = [];
     window.addEventListener("error", (event) => failures.push(event.message));
     const handler = {};
     Reflect.set(context, "ontoolchange", handler);
     const kept = Reflect.get(context, "ontoolchange") === handler;
-    await context.registerTool({ name: "x", description: "X", execute: () => null });
+    await manager.registerTool({ name: "x", execute: () => null });
     const coerced = [1, "handler", true].map((value) => {
       Reflect.set(context, "ontoolchange", value);
       return Reflect.get(context, "ontoolchange");
@@ -1059,6 +1204,7 @@ test("preserves event-handler listener order when the handler is replaced", asyn
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
+    const manager = window.toolManager!;
     const order: string[] = [];
     context.addEventListener("toolchange", () => order.push("first"));
     context.ontoolchange = () => order.push("old");
@@ -1066,11 +1212,11 @@ test("preserves event-handler listener order when the handler is replaced", asyn
     context.ontoolchange = function () {
       order.push(this === context ? "new" : "wrong-this");
     };
-    await context.registerTool({ name: "x", description: "X", execute: () => null });
+    await manager.registerTool({ name: "x", execute: () => null });
     // Clearing the handler removes its listener, so setting one again appends at the end.
     context.ontoolchange = null;
     context.ontoolchange = () => order.push("reassigned");
-    await context.registerTool({ name: "y", description: "Y", execute: () => null });
+    await manager.registerTool({ name: "y", execute: () => null });
     return order;
   });
 
@@ -1081,15 +1227,16 @@ test("rejects aborted registration and permits reusing its name", async ({ page 
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
-    const descriptor = { name: "x", description: "X", execute: () => null };
+    const manager = window.toolManager!;
+    const descriptor = { name: "x", execute: () => null };
     const controller = new AbortController();
     controller.signal.addEventListener("abort", (event) => event.stopImmediatePropagation());
-    const pending = context
+    const pending = manager
       .registerTool(descriptor, { signal: controller.signal })
       .catch((error) => error);
     controller.abort("cancel-registration");
     const reason = await pending;
-    await context.registerTool(descriptor);
+    await manager.registerTool(descriptor);
     const tools = await context.getTools();
     return [reason, tools.length];
   });
@@ -1102,12 +1249,12 @@ test("a duplicate name from the same script rejects before an aborted signal", a
 }) => {
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
-    const context = document.modelContext!;
-    const descriptor = { name: "b", description: "B", execute: () => null };
+    const manager = window.toolManager!;
+    const descriptor = { name: "b", execute: () => null };
     const controller = new AbortController();
     controller.abort();
-    const first = context.registerTool(descriptor);
-    const second = context.registerTool(descriptor, { signal: controller.signal });
+    const first = manager.registerTool(descriptor);
+    const second = manager.registerTool(descriptor, { signal: controller.signal });
     return Promise.all(
       [first, second].map((pending) =>
         pending.then(
@@ -1121,34 +1268,113 @@ test("a duplicate name from the same script rejects before an aborted signal", a
   expect(outcome).toEqual(["resolved", "InvalidStateError"]);
 });
 
+test("registerTool() checks the name again after serializing the schemas", async ({ page }) => {
+  await page.addScriptTag({ url: "/auto.js" });
+  const outcome = await page.evaluate(async () => {
+    const context = document.modelContext!;
+    const manager = window.toolManager!;
+    const settle = (registration: Promise<void>): Promise<string> =>
+      registration.then(
+        () => "resolved",
+        (error: Error) => error.name,
+      );
+
+    let inner: Promise<void> | undefined;
+    const outer = manager.registerTool({
+      name: "same",
+      naturalLanguageProperties: {
+        description: "Outer",
+        inputSchema: {
+          toJSON() {
+            inner = manager.registerTool({ name: "same", execute: () => "inner" });
+            return {};
+          },
+        },
+        outputSchema: {},
+      },
+      execute: () => "outer",
+    });
+    const sameName = [await settle(outer), await settle(inner!)];
+    const tools = await context.getTools();
+    return { sameName, results: await Promise.all(tools.map((tool) => tool.execute())) };
+  });
+
+  expect(outcome).toEqual({ sameName: ["InvalidStateError", "resolved"], results: ['"inner"'] });
+});
+
+test("registerTool() checks the document again after serializing the schemas", async ({
+  page,
+}) => {
+  await page.addScriptTag({ url: "/auto.js" });
+  await addFrame(page.mainFrame(), "child", { allow: "" });
+  const outcome = await page.evaluate(async () => {
+    const iframe = document.querySelector("iframe")!;
+    const frameManager = iframe.contentWindow!.toolManager!;
+    const detached = await frameManager
+      .registerTool({
+        name: "detaching",
+        naturalLanguageProperties: {
+          description: "Detaching",
+          inputSchema: {},
+          outputSchema: {
+            toJSON() {
+              iframe.remove();
+              return {};
+            },
+          },
+        },
+        execute: () => null,
+      })
+      .then(
+        () => "resolved",
+        (error: Error) => error.name,
+      );
+    return { detached, connected: iframe.isConnected };
+  });
+
+  expect(outcome).toEqual({ detached: "InvalidStateError", connected: false });
+});
+
 test("exposedTo rejects an untrustworthy origin and accepts a cross-origin one", async ({
   page,
 }) => {
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const context = document.modelContext!;
-    const tool = { name: "x", description: "X", execute: () => null };
-    const untrustworthy = await context
+    const manager = window.toolManager!;
+    const tool = { name: "x", execute: () => null };
+    const untrustworthy = await manager
       .registerTool(tool, { exposedTo: ["http://untrusted.test"] })
       .then(
         () => "resolved",
         (error: Error) => error.name,
       );
-    await context.registerTool(tool, { exposedTo: ["https://other.test"] });
+    await manager.registerTool(tool, { exposedTo: ["https://other.test"] });
     return { untrustworthy, names: (await context.getTools()).map(({ name }) => name) };
   });
 
   expect(outcome).toEqual({ untrustworthy: "SecurityError", names: ["x"] });
 });
 
-test("inactive documents get their own context but cannot register tools", async ({ page }) => {
+test("an aborted signal rejects before exposedTo is parsed", async ({ page }) => {
+  await page.addScriptTag({ url: "/auto.js" });
+  const outcome = await page.evaluate(() => {
+    const tool = { name: "x", execute: () => null };
+    const options = { exposedTo: ["http://untrusted.test"], signal: AbortSignal.abort("aborted") };
+    return window.toolManager!.registerTool(tool, options).catch((reason: unknown) => reason);
+  });
+
+  expect(outcome).toBe("aborted");
+});
+
+test("inactive documents get their own context but cannot discover tools", async ({ page }) => {
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
     const inactive = document.implementation.createHTMLDocument();
     const context = inactive.modelContext!;
     let errorName = "";
     try {
-      await context.registerTool({ name: "x", description: "X", execute() {} });
+      await context.getTools();
     } catch (error) {
       if (!(error instanceof Error)) {
         throw error;
@@ -1169,14 +1395,9 @@ test("a detached frame rejects even when its exception constructor was never rea
   page,
 }) => {
   // The /app iframe installs the polyfill; this document deliberately does not.
+  await addFrame(page.mainFrame(), "app", { allow: "", path: "/app" });
   const result = await page.evaluate(async () => {
-    const iframe = document.createElement("iframe");
-    iframe.src = "/app";
-    const loaded = new Promise<void>((resolve) => {
-      iframe.onload = () => resolve();
-    });
-    document.body.append(iframe);
-    await loaded;
+    const iframe = document.querySelector("iframe")!;
     const context = iframe.contentDocument!.modelContext!;
     iframe.remove();
     try {
@@ -1197,11 +1418,11 @@ test("waitForToolsUntil() converts any value and marks the promise as handled", 
 }) => {
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(async () => {
-    const context = document.modelContext!;
+    const manager = window.toolManager!;
     const conversions = [];
     for (const args of [[42], [undefined], [Promise.resolve()], []]) {
       try {
-        Reflect.apply(context.waitForToolsUntil, context, args);
+        Reflect.apply(manager.waitForToolsUntil, manager, args);
         conversions.push("returned");
       } catch (error) {
         if (!(error instanceof Error)) {
@@ -1224,7 +1445,7 @@ test("waitForToolsUntil() converts any value and marks the promise as handled", 
         }
       });
     });
-    context.waitForToolsUntil(awaited);
+    manager.waitForToolsUntil(awaited);
     await ignoredReported;
     return { conversions, awaitedReported: unhandled.includes(awaited) };
   });
@@ -1240,7 +1461,7 @@ test("waitForToolsUntil() synchronously reads neither a promise's constructor no
 }) => {
   await page.addScriptTag({ url: "/auto.js" });
   const outcome = await page.evaluate(() => {
-    const context = document.modelContext!;
+    const manager = window.toolManager!;
     const reads: string[] = [];
     const speciesDescriptor = Object.getOwnPropertyDescriptor(Promise, Symbol.species)!;
     Object.defineProperty(Promise, Symbol.species, {
@@ -1262,7 +1483,7 @@ test("waitForToolsUntil() synchronously reads neither a promise's constructor no
       // Web IDL resolves a new promise with the argument and reacts without a species lookup.
       for (const value of [awaited, 42]) {
         try {
-          Reflect.apply(context.waitForToolsUntil, context, [value]);
+          Reflect.apply(manager.waitForToolsUntil, manager, [value]);
           errors.push("returned");
         } catch (error) {
           if (!(error instanceof Error)) {
@@ -1284,29 +1505,25 @@ test("waitForToolsUntil() throws NotAllowedError when a same-origin parent withh
   page,
 }) => {
   // The /app iframe installs the polyfill; this document deliberately does not.
-  const outcome = await page.evaluate(async () => {
-    const results = [];
-    for (const allow of ["tools 'none'", ""]) {
-      const iframe = document.createElement("iframe");
-      iframe.src = "/app";
-      iframe.allow = allow;
-      const loaded = new Promise<void>((resolve) => {
-        iframe.onload = () => resolve();
-      });
-      document.body.append(iframe);
-      await loaded;
-      const frameDocument = iframe.contentDocument!;
-      const FrameException = frameDocument.defaultView!.DOMException;
-      try {
-        frameDocument.modelContext!.waitForToolsUntil(Promise.resolve());
-        results.push("returned");
-      } catch (error) {
-        results.push(error instanceof FrameException ? error.name : "wrong realm");
-      }
-      iframe.remove();
-    }
-    return results;
-  });
+  const results = [];
+  for (const allow of ["tools 'none'", ""]) {
+    await addFrame(page.mainFrame(), "app", { allow, path: "/app" });
+    results.push(
+      await page.evaluate(() => {
+        const iframe = document.querySelector("iframe")!;
+        const frameDocument = iframe.contentDocument!;
+        const FrameException = frameDocument.defaultView!.DOMException;
+        try {
+          frameDocument.defaultView!.toolManager!.waitForToolsUntil(Promise.resolve());
+          return "returned";
+        } catch (error) {
+          return error instanceof FrameException ? error.name : "wrong realm";
+        } finally {
+          iframe.remove();
+        }
+      }),
+    );
+  }
 
-  expect(outcome).toEqual(["NotAllowedError", "returned"]);
+  expect(results).toEqual(["NotAllowedError", "returned"]);
 });

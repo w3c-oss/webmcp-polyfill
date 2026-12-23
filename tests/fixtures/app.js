@@ -1,10 +1,12 @@
 const context = document.modelContext;
+const manager = window.toolManager;
 const countOutput = document.getElementById("count");
 const registrationStatus = document.getElementById("status");
 const executionResult = document.getElementById("result");
 const amountInput = document.getElementById("amount");
 if (
   !context ||
+  !manager ||
   !countOutput ||
   !registrationStatus ||
   !executionResult ||
@@ -22,14 +24,21 @@ const register = async () => {
     return;
   }
   registration = new AbortController();
-  await context.registerTool(
+  await manager.registerTool(
     {
       name: "increment",
-      description: "Increment the visible counter",
-      inputSchema: {
-        type: "object",
-        properties: { amount: { type: "number" } },
-        required: ["amount"],
+      naturalLanguageProperties: {
+        description: "Increment the visible counter",
+        inputSchema: {
+          type: "object",
+          properties: { amount: { type: "number" } },
+          required: ["amount"],
+        },
+        outputSchema: {
+          type: "object",
+          properties: { count: { type: "number" } },
+          required: ["count"],
+        },
       },
       execute({ amount }) {
         if (!Number.isFinite(amount) || amount < 0) {
@@ -57,7 +66,7 @@ document.getElementById("execute")?.addEventListener("click", async () => {
       throw new Error("The counter tool is not registered");
     }
     const amount = Number(amountInput.value);
-    executionResult.textContent = await context.executeTool(tool, { amount });
+    executionResult.textContent = await tool.execute({ amount });
   } catch (error) {
     executionResult.textContent = error instanceof Error ? error.name : String(error);
   }

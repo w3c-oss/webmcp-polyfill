@@ -15,6 +15,7 @@ import {
   type ToolMetadata,
 } from "./frames.js";
 import { ModelContextPolyfill } from "./model-context.js";
+import { ToolManagerPolyfill } from "./tool-manager.js";
 import { activeSource, createTool, type ToolState } from "./tool.js";
 import { isObject, reactToPromise } from "./webidl.js";
 
@@ -25,7 +26,8 @@ const NativeDOMException = globalThis.DOMException;
 export interface ToolDefinition {
   name: string;
   title: string;
-  description: string;
+  /** Undefined when the tool has no natural language properties. */
+  description: string | undefined;
   annotations: WebMCP.ToolAnnotations | undefined;
   inputSchema: object | undefined;
   outputSchema: object | undefined;
@@ -57,6 +59,8 @@ export class DocumentTools {
 
   /** The document's associated ModelContext. */
   readonly modelContext: ModelContextPolyfill;
+  /** The document's associated ToolManager. */
+  readonly toolManager: ToolManagerPolyfill;
   readonly #document: Document;
   readonly #tools = new Map<string, StoredTool>();
   // Only a document that was active when this was created has a bridge.
@@ -65,6 +69,7 @@ export class DocumentTools {
   private constructor(owner: Document) {
     this.#document = owner;
     this.modelContext = new ModelContextPolyfill(this);
+    this.toolManager = new ToolManagerPolyfill(this);
     const view = activeWindow(owner);
     if (!view) {
       return;
@@ -110,7 +115,7 @@ export class DocumentTools {
     }
     // Stripping leading and trailing ASCII whitespace leaves nothing only when every
     // character is ASCII whitespace.
-    const isBlankDescription = /^[\t\n\f\r ]*$/u.test(description);
+    const isBlankDescription = description !== undefined && /^[\t\n\f\r ]*$/u.test(description);
     if (isBlankDescription) {
       throw new NativeDOMException(
         "A tool description cannot be empty or only ASCII whitespace",
@@ -132,7 +137,7 @@ export class DocumentTools {
         id: toolId,
         name,
         title,
-        description,
+        description: description ?? "",
         annotations,
         serializedSchema,
         serializedOutputSchema,
@@ -191,15 +196,14 @@ export class DocumentTools {
 
     // The draft creates the Tool objects and resolves from a queued task.
     return new Promise((resolve) => {
-      queueTask(() => resolve(snapshots.map(createTool)));
+      queueTask(() => resolve(snapshots.map((snapshot) => createTool(snapshot, this))));
     });
   }
 
-  // The caller is this document. `inputObject` arrives unconverted: its check follows the checks
-  // of this document and of the Tool's origin.
+  // The caller is this document.
   async executeTool(
     target: ToolState,
-    inputObject: unknown,
+    inputObject: object,
     callerSignal: AbortSignal | undefined,
   ): Promise<string> {
     this.#requireActiveWindow();
@@ -209,9 +213,6 @@ export class DocumentTools {
         "Tools registered by documents with an opaque origin cannot be executed",
         "NotSupportedError",
       );
-    }
-    if (!isObject(inputObject)) {
-      throw new TypeError("inputObject must be an object");
     }
 
     const serializedInput = serializeJSONObject(inputObject);
@@ -262,7 +263,7 @@ export class DocumentTools {
           }
           callbackPending = false;
           callbackController.abort();
-          this.modelContext.dispatchEvent(new ToolCancelEvent("toolcancel", { toolName }));
+          this.toolManager.dispatchEvent(new ToolCancelEvent("toolcancel", { toolName }));
         });
       };
 
@@ -281,6 +282,9 @@ export class DocumentTools {
           return;
         }
 
+        // Serializing runs author code, which can unload this document. The draft then drops the
+        // outcome, which needs no check: tasks queued in an unloaded document never run, and the
+        // frame bridge rejects a caller in another document with AbortError.
         try {
           const serializedResult = serializeJSON(value);
           queueTask(() => {
@@ -341,9 +345,9 @@ export class DocumentTools {
 
         // The draft fires toolactivated after invoking the callback, so listeners observe its
         // synchronous effects. If the callback detached this document, DOM's inner invoke skips
-        // every listener because the context's relevant global is no longer fully active.
+        // every listener because the ToolManager's relevant global is no longer fully active.
         // Listener exceptions are reported, not thrown.
-        this.modelContext.dispatchEvent(new ToolActivatedEvent("toolactivated", { toolName }));
+        this.toolManager.dispatchEvent(new ToolActivatedEvent("toolactivated", { toolName }));
       };
 
       callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
