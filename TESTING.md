@@ -56,25 +56,45 @@ serve, such as `javascript:` URL results, still run without the polyfill.
 
 ## Draft alignment and limitations
 
-Checked against [draft `eada13b`](https://github.com/webmachinelearning/webmcp/blob/eada13b575187ba9a523adc0c52e294ebdb6b597/index.bs).
+Checked against [draft `8364133`](https://github.com/webmachinelearning/webmcp/blob/8364133a78df95db7ed9d0a8b0714757b1a4e631/index.bs).
 `outputSchema` follows [webmcp#254](https://github.com/webmachinelearning/webmcp/pull/254)
 (draft `6cd745a`), lifecycle event timing follows
 [webmcp#371](https://github.com/webmachinelearning/webmcp/pull/371) (draft `f2f2ae2`),
 the `Tool` interface follows [webmcp#348](https://github.com/webmachinelearning/webmcp/pull/348)
 (draft `14b6d53`), `waitForToolsUntil()` follows
-[webmcp#373](https://github.com/webmachinelearning/webmcp/pull/373) (draft `47e2b99`), and
+[webmcp#373](https://github.com/webmachinelearning/webmcp/pull/373) (draft `47e2b99`),
 rejecting non-object schema and input JSON serializations follows
-[webmcp#410](https://github.com/webmachinelearning/webmcp/pull/410) (draft `818b5c0`); the
-other draft changes since `eada13b` are not yet reviewed. Rejecting descriptions that are empty
-after stripping leading and trailing ASCII whitespace follows the resolution of
-[webmcp#372](https://github.com/webmachinelearning/webmcp/issues/372) and the open
-[webmcp#393](https://github.com/webmachinelearning/webmcp/pull/393); WPT
+[webmcp#410](https://github.com/webmachinelearning/webmcp/pull/410) (draft `818b5c0`),
+`ToolManager`, `window.toolManager` and `naturalLanguageProperties` follow
+[webmcp#416](https://github.com/webmachinelearning/webmcp/pull/416) (draft `fe892a9`),
+`Tool.execute()` follows
+[webmcp#420](https://github.com/webmachinelearning/webmcp/pull/420) (draft `2821e35`), and
+dropping a result whose serialization unloads the tool's document follows
+[webmcp#429](https://github.com/webmachinelearning/webmcp/pull/429) (draft `8364133`).
+Rejecting descriptions that are empty after stripping leading and trailing ASCII whitespace
+follows the resolution of [webmcp#372](https://github.com/webmachinelearning/webmcp/issues/372)
+and the open [webmcp#393](https://github.com/webmachinelearning/webmcp/pull/393); WPT
 [#65719](https://github.com/web-platform-tests/wpt/pull/65719) covers it.
 
 - **Missing APIs:** declarative forms and CSS states are not implemented. The pinned WPT
-  also covers `resumeTool()` and tentative `window.toolManager` tests
-  ([webmcp#375](https://github.com/webmachinelearning/webmcp/pull/375)), which are not in
-  the draft; those subtests are expected failures.
+  also has one `resumeTool()` subtest, in `imperative/permissions-policy`; `resumeTool()` is
+  not in the draft, and the subtest does not run because an earlier case in that file times out.
+- **ToolManager and Tool.execute():** most of the pinned WPT predates both
+  ([webmcp#416](https://github.com/webmachinelearning/webmcp/pull/416),
+  [webmcp#420](https://github.com/webmachinelearning/webmcp/pull/420)). Its tests call
+  `registerTool()`, `waitForToolsUntil()` and `executeTool()`, and listen for `toolactivated`
+  and `toolcancel`, on `document.modelContext`. The polyfill's `ModelContext` has none of those
+  methods and receives neither event, so every subtest that depends on one is an expected
+  failure, as is every subtest that waits for a tool that `resources/iframe-register-tool.html`
+  registers the same way. Behind the move, several of those tests also compare a result with
+  the callback's raw string, where the draft resolves with its JSON serialization. Of the
+  three pinned files that use `window.toolManager`, only `tool-manager-register-tool.tentative`
+  passes. The pin stays because upstream WPT has not migrated: at
+  [`4bd9b96`](https://github.com/web-platform-tests/wpt/commit/4bd9b96dcd04dce8b849842575827cd2b82f1d6e)
+  the `imperative/` and `declarative/` tests still use those members, and
+  `tool-source/tool-execute.tentative` expects `execute()` to resolve with the parsed result
+  ([webmcp#426](https://github.com/webmachinelearning/webmcp/pull/426)), where the draft
+  resolves with its JSON string.
 - **waitForToolsUntil():** the draft's tools ready state is read only by browser agent
   observations, which the polyfill has no counterpart for, so it records no state and sets
   no timeout. It converts the argument, throws the draft's errors, and reacts to the promise,
@@ -82,16 +102,15 @@ after stripping leading and trailing ASCII whitespace follows the resolution of
   ancestor's permission reply, so it throws `NotAllowedError` only when native policy
   introspection or a same-origin ancestor's `allow` attribute denies `tools`; the
   cross-origin WPT subtest is an expected failure.
-- **Draft differences:** results are JSON-serialized; some pinned tests expect raw
-  strings. Omitted or `undefined` input becomes `{}`; `null` and primitives reject.
 - **Lifecycle events:** script-dispatched events cannot be
   [trusted](https://dom.spec.whatwg.org/#dom-event-istrusted), so `isTrusted` is false.
-- **Tool:** `getTools()` returns `Tool` objects, and `executeTool()` rejects anything
-  else with `TypeError`. A `Tool` targets one registration by an id hidden from script,
-  so it never runs a tool registered later under the same name. Absent `inputSchema`,
-  `outputSchema`, and `annotations` are `null`. Each realm loads its own polyfill, so a
-  `Tool` from another realm is read through a getter under the registered symbol
-  `webmcp-polyfill.tool-state`, which appears on `Tool.prototype`. A cross-origin
+- **Tool:** `getTools()` returns `Tool` objects, and `execute()` rejects any other
+  receiver with `TypeError`. Each realm loads its own polyfill, so one realm's
+  `Tool.prototype.execute` also rejects a `Tool` from another realm with `TypeError`;
+  calling the `Tool`'s own `execute()` works from any realm. A `Tool` targets one
+  registration by an id hidden from script, so it never runs a tool registered later under
+  the same name. Without `naturalLanguageProperties`, `title` and `description` are empty
+  and `inputSchema`, `outputSchema` and `annotations` are `null`. A cross-origin
   document cannot be read, so `source` stays non-null after it navigates until its
   window closes; executing such a `Tool` still rejects with `InvalidStateError` when the
   new document answers. Firefox throws "Permission denied to access object" for a

@@ -1,6 +1,6 @@
 # WebMCP polyfill
 
-A polyfill for [WebMCP](https://webmachinelearning.github.io/webmcp/), the API that lets web pages expose tools to browser agents through `document.modelContext`. It follows the [WebMCP draft](https://webmachinelearning.github.io/webmcp/) from the [Web Machine Learning Community Group](https://www.w3.org/groups/cg/webmachinelearning/), uses types from [webmcp-types](https://github.com/webmachinelearning/webmcp-types), and has no runtime JavaScript dependencies.
+A polyfill for [WebMCP](https://webmachinelearning.github.io/webmcp/), the API that lets web pages expose tools to browser agents: pages register tools on `window.toolManager` and discover them through `document.modelContext`. It follows the [WebMCP draft](https://webmachinelearning.github.io/webmcp/) from the [Web Machine Learning Community Group](https://www.w3.org/groups/cg/webmachinelearning/), uses types from [webmcp-types](https://github.com/webmachinelearning/webmcp-types), and has no runtime JavaScript dependencies.
 
 WebMCP is a Community Group draft, not a W3C Standard, and it is still changing. Expect this package to change with it.
 
@@ -24,16 +24,25 @@ if (isSecureContext && !("modelContext" in document)) {
   await import("@w3c/webmcp-polyfill/auto");
 }
 
+const manager = window.toolManager;
 const context = document.modelContext;
-if (!context) {
-  throw new Error("WebMCP requires a secure browser context");
+if (!manager || !context) {
+  throw new Error("window.toolManager is unavailable");
 }
 
 const registration = new AbortController();
-await context.registerTool(
+await manager.registerTool(
   {
     name: "page-title",
-    description: "Get the title of this page",
+    naturalLanguageProperties: {
+      description: "Get the title of this page",
+      inputSchema: { type: "object" },
+      outputSchema: {
+        type: "object",
+        properties: { title: { type: "string" } },
+        required: ["title"],
+      },
+    },
     execute() {
       return { title: document.title };
     },
@@ -47,14 +56,14 @@ if (!pageTitleTool) {
   throw new Error("The page-title tool is unavailable");
 }
 
-const result = await context.executeTool(pageTitleTool);
+const result = await pageTitleTool.execute();
 console.log(result);
 
 // Remove the tool when it is no longer needed.
 registration.abort();
 ```
 
-If you'd rather install it yourself, call `installWebMCP()` from `@w3c/webmcp-polyfill`. Calling it more than once is fine. Neither entry point replaces a native `document.modelContext`, even a partial one.
+If you'd rather install it yourself, call `installWebMCP()` from `@w3c/webmcp-polyfill`. Calling it more than once is fine. Neither entry point replaces a native `document.modelContext`, even a partial one, so a browser whose native implementation registers tools on `document.modelContext` gets no `window.toolManager`.
 
 ### Script tag
 
@@ -65,7 +74,7 @@ The package also ships a standalone build at `dist/polyfill.js`. Load it before 
 <script src="/assets/app.js"></script>
 ```
 
-It installs `document.modelContext` as soon as it runs.
+It installs `window.toolManager` and `document.modelContext` as soon as it runs.
 
 ### Frameworks
 
@@ -74,7 +83,7 @@ It installs `document.modelContext` as soon as it runs.
 
 ## Frames
 
-Load the polyfill in each frame. Same-origin tools are visible by default, including those in parents and siblings. `getTools()` returns [`Tool`](https://webmachinelearning.github.io/webmcp/#tool-interface) objects; pass one to `executeTool()` so names shared by different frames reach the correct owner. Each `Tool` refers to one registration: once that tool is unregistered, or its document navigates away, executing the `Tool` rejects, even if a new tool has the same name.
+Load the polyfill in each frame. Same-origin tools are visible by default, including those in parents and siblings. `getTools()` returns [`Tool`](https://webmachinelearning.github.io/webmcp/#tool-interface) objects. `Tool.execute()` runs the tool in the frame that registered it, so frames can register the same name. Each `Tool` refers to one registration: once that tool is unregistered, or its document navigates away, executing the `Tool` rejects, even if a new tool has the same name.
 
 For cross-origin tools, delegate the `tools` permission on the iframe, register the tool with `exposedTo: [callerOrigin]`, and discover it with `getTools({ fromOrigins: [toolOrigin] })`. Same-origin tools are still included in that result.
 
@@ -86,11 +95,11 @@ Initial discovery waits up to 500 ms for existing frames. Requests use `MessageC
 
 ## Implementation status
 
-The polyfill targets `webmcp-types` 0.2.1 and covers registration, `waitForToolsUntil()`, discovery, execution, cancellation, `toolchange` and the `toolactivated`/`toolcancel` events, including frame exposure and origin filtering. Declarative forms are not implemented yet. Talking to an actual browser agent needs support from the browser itself, so `waitForToolsUntil()` only validates its call and marks the promise as handled.
+The polyfill covers registration, `waitForToolsUntil()`, discovery, execution, cancellation, `toolchange` and the `toolactivated`/`toolcancel` events, including frame exposure and origin filtering. Until [webmcp-types#22](https://github.com/webmachinelearning/webmcp-types/pull/22) is released, the types come from a pinned commit based on it. Declarative forms are not implemented yet. Talking to an actual browser agent needs support from the browser itself, so `waitForToolsUntil()` only validates its call and marks the promise as handled.
 
 Native contexts do not join the polyfill's channels. [TESTING.md](https://github.com/w3c-oss/webmcp-polyfill/blob/main/TESTING.md) lists the known differences from the draft, the test commands, and the spec and WPT revisions we test against.
 
-`executeTool()` accepts an object and returns a JSON-serialized result. Omitted or `undefined` input defaults to a fresh empty object. Callbacks must validate their inputs; schema inference provides TypeScript checks only.
+`Tool.execute()` accepts an object and returns a JSON-serialized result. Omitted or `undefined` input defaults to a fresh empty object. Callbacks must validate their inputs; schema inference provides TypeScript checks only.
 
 A failed execution rejects with the draft's `DOMException` name, such as `NotFoundError` or `OperationError`, rather than the callback's own error.
 

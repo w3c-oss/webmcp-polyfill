@@ -29,7 +29,7 @@
     "lint": "oxlint --deny-warnings"
   },
   "dependencies": {
-    "webmcp-types": "^0.2.1"
+    "webmcp-types": "github:MiguelsPizza/webmcp-types#1a268d9a05ea73e922b5ace3aadd4370ba3372fa"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",

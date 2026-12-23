@@ -130,7 +130,7 @@ async function rejectWith(reason: unknown): Promise<never> {
  * Makes `prototype` the interface prototype object of a new interface object, and returns that
  * object. Web IDL exposes a non-constructible interface with enumerable prototype members.
  *
- * Every own string-keyed property of `prototype` is a member; a symbol-keyed one stays hidden.
+ * Every own string-keyed property of `prototype` is a member.
  *
  * @param parent The interface object of the inherited interface, if there is one.
  * @see https://webidl.spec.whatwg.org/#es-interfaces

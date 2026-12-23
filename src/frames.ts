@@ -193,7 +193,7 @@ export class FrameBridge {
         reject(new NativeDOMException("The document is not active.", "InvalidStateError"));
         return;
       }
-      // executeTool() rejects a target that is already closed, so one closed since has unloaded.
+      // Tool.execute() rejects a target that is already closed, so one closed since has unloaded.
       if (target.closed) {
         reject(executionError("AbortError"));
         return;
@@ -872,7 +872,7 @@ function isWindow(value: MessageEventSource): value is Window {
 
 // The first three names are the draft's tool execution errors:
 // https://webmachinelearning.github.io/webmcp/#tool-execution-error
-// InvalidStateError and NotAllowedError come from other executeTool() steps; each operation that
+// InvalidStateError and NotAllowedError come from other Tool.execute() steps; each operation that
 // Permissions Policy denies throws the same NotAllowedError. Protocol failures without a draft
 // counterpart, such as a malformed reply, are reported as OperationError.
 // The messages are Chromium's: https://crrev.com/c/8546218

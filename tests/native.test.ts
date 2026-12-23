@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("loading the polyfill preserves the real native context and registered tools", async ({
+test("loading the polyfill preserves the real native context, its tools, and whether window.toolManager exists", async ({
   page,
   browser,
 }, testInfo) => {
@@ -11,13 +11,15 @@ test("loading the polyfill preserves the real native context and registered tool
   const original = await page.evaluateHandle(async () => {
     const context = document.modelContext!;
     const getter = Object.getOwnPropertyDescriptor(Document.prototype, "modelContext")!.get;
-    await context.registerTool({
+    // Playwright's Chromium registers on ModelContext, a member the published types mark optional.
+    await context.registerTool!({
       name: "native",
       description: "Native tool",
       execute: () => ({ native: true }),
     });
     return { context, getter };
   });
+  const hadToolManager = await page.evaluate(() => "toolManager" in window);
 
   await page.addScriptTag({ url: "/auto.js" });
 
@@ -28,9 +30,15 @@ test("loading the polyfill preserves the real native context and registered tool
       sameContext: document.modelContext === context,
       sameGetter: currentGetter === getter,
       tools: tools.map((tool) => tool.name),
+      toolManager: "toolManager" in window,
     };
   }, original);
-  expect(outcome).toEqual({ sameContext: true, sameGetter: true, tools: ["native"] });
+  expect(outcome).toEqual({
+    sameContext: true,
+    sameGetter: true,
+    tools: ["native"],
+    toolManager: hadToolManager,
+  });
 
   await testInfo.attach("browser.json", {
     body: JSON.stringify({ version: browser.version() }),
