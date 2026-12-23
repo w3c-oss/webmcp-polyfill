@@ -872,8 +872,9 @@ function isWindow(value: MessageEventSource): value is Window {
 
 // The first three names are the draft's tool execution errors:
 // https://webmachinelearning.github.io/webmcp/#tool-execution-error
-// InvalidStateError and NotAllowedError come from other executeTool() steps. Protocol failures
-// without a draft counterpart, such as a malformed reply, are reported as OperationError.
+// InvalidStateError and NotAllowedError come from other executeTool() steps; each operation that
+// Permissions Policy denies throws the same NotAllowedError. Protocol failures without a draft
+// counterpart, such as a malformed reply, are reported as OperationError.
 // The messages are Chromium's: https://crrev.com/c/8546218
 const executionFailures = {
   NotFoundError: "The requested tool was not found or is not accessible.",

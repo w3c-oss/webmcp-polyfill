@@ -4,6 +4,7 @@
  */
 
 import type { WebMCP } from "webmcp-types";
+import { toDOMString } from "./webidl.js";
 
 /**
  * Dispatched at a `ModelContext` when the execution of a tool begins.
@@ -75,9 +76,5 @@ function readToolName(eventInitDict: unknown): string {
   if (toolName === undefined) {
     return "";
   }
-  // https://webidl.spec.whatwg.org/#es-DOMString
-  if (typeof toolName === "symbol") {
-    throw new TypeError("Cannot convert a Symbol to a string");
-  }
-  return String(toolName);
+  return toDOMString(toolName);
 }
