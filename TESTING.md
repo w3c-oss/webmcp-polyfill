@@ -24,8 +24,8 @@ pnpm test:package
 ```
 
 Polyfill tests disable native WebMCP. A separate Chromium test uses
-`--enable-features=WebMCP` to check that loading the polyfill preserves the native
-context and its tools.
+`--enable-features=WebMCP` to check that loading the polyfill, with or without the
+legacy entry, preserves the native context and its tools.
 
 WPT needs Python 3.11+ and a clean checkout at
 [`d5471d4`](https://github.com/web-platform-tests/wpt/commit/d5471d40cbd056185091e4bb751090e25cce196e).
@@ -83,8 +83,8 @@ and the open [webmcp#393](https://github.com/webmachinelearning/webmcp/pull/393)
   ([webmcp#416](https://github.com/webmachinelearning/webmcp/pull/416),
   [webmcp#420](https://github.com/webmachinelearning/webmcp/pull/420)). Its tests call
   `registerTool()`, `waitForToolsUntil()` and `executeTool()`, and listen for `toolactivated`
-  and `toolcancel`, on `document.modelContext`. The polyfill's `ModelContext` has none of those
-  methods and receives neither event, so every subtest that depends on one is an expected
+  and `toolcancel`, on `document.modelContext`. The default entry's `ModelContext` has none of
+  those methods and receives neither event, so every subtest that depends on one is an expected
   failure, as is every subtest that waits for a tool that `resources/iframe-register-tool.html`
   registers the same way. Behind the move, several of those tests also compare a result with
   the callback's raw string, where the draft resolves with its JSON serialization. Of the
@@ -95,6 +95,27 @@ and the open [webmcp#393](https://github.com/webmachinelearning/webmcp/pull/393)
   `tool-source/tool-execute.tentative` expects `execute()` to resolve with the parsed result
   ([webmcp#426](https://github.com/webmachinelearning/webmcp/pull/426)), where the draft
   resolves with its JSON string.
+- **Legacy entry:** `@w3c/webmcp-polyfill/legacy` and `dist/polyfill-legacy.js` add the
+  `ModelContext` members of release 0.2.2 to what the default entry installs
+  ([#29](https://github.com/w3c-oss/webmcp-polyfill/issues/29)): `registerTool()` with the
+  flat tool dictionary, `waitForToolsUntil()`, `executeTool()`, `ontoolactivated` and
+  `ontoolcancel`. `tests/legacy.test.ts` and `tests/legacy-install.test.ts` cover them.
+  `pnpm test:wpt` and CI run WPT against the default bundle only. The members follow that
+  release, with these differences:
+  - A tool goes into the tool map that `ToolManager` uses, so a name is taken for both APIs
+    and `getTools()` returns a `Tool` with `execute()`.
+  - `toolactivated` and `toolcancel` fire at the `ToolManager` and then at the
+    `ModelContext`, as two events in one task.
+  - `executeTool()` runs the steps of `Tool.execute()` with the receiver's document as the
+    caller, so it rejects an `inputObject` that is not an object before it converts `options`
+    or checks the document, in Web IDL's order; release 0.2.2 did both first. It accepts a
+    `Tool` from another same-origin realm only if that realm loaded the legacy entry or
+    release 0.2.2.
+  - Like the default entry it defines `window.toolManager` and `ToolManager`, which release
+    0.2.2 did not: where a classic script has already declared a `var` or function of either
+    name, installing throws `TypeError` and installs nothing, and a later
+    `var toolManager = …` or `window.toolManager = …` does not replace the read-only
+    attribute (it throws in strict mode).
 - **waitForToolsUntil():** the draft's tools ready state is read only by browser agent
   observations, which the polyfill has no counterpart for, so it records no state and sets
   no timeout. It converts the argument, throws the draft's errors, and reacts to the promise,

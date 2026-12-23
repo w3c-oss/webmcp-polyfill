@@ -45,3 +45,36 @@ test("loading the polyfill preserves the real native context, its tools, and whe
     contentType: "application/json",
   });
 });
+
+test("loading the legacy entry adds nothing to the real native context", async ({ page }) => {
+  await page.goto("/");
+  const original = await page.evaluateHandle(() => {
+    const context = document.modelContext!;
+    const prototype = Object.getPrototypeOf(context);
+    return {
+      context,
+      members: Object.getOwnPropertyNames(prototype),
+      registerTool: Object.getOwnPropertyDescriptor(prototype, "registerTool")?.value,
+    };
+  });
+  const hadToolManager = await page.evaluate(() => "toolManager" in window);
+
+  await page.addScriptTag({ url: "/legacy.js" });
+
+  const outcome = await page.evaluate(({ context, members, registerTool }) => {
+    const prototype = Object.getPrototypeOf(document.modelContext);
+    return {
+      sameContext: document.modelContext === context,
+      sameMembers: Object.getOwnPropertyNames(prototype).join() === members.join(),
+      sameRegisterTool:
+        Object.getOwnPropertyDescriptor(prototype, "registerTool")?.value === registerTool,
+      toolManager: "toolManager" in window,
+    };
+  }, original);
+  expect(outcome).toEqual({
+    sameContext: true,
+    sameMembers: true,
+    sameRegisterTool: true,
+    toolManager: hadToolManager,
+  });
+});

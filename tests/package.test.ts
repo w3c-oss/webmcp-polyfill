@@ -50,8 +50,11 @@ try {
     "dist/frames.js",
     "dist/index.d.ts",
     "dist/index.js",
+    "dist/legacy.d.ts",
+    "dist/legacy.js",
     "dist/model-context.d.ts",
     "dist/model-context.js",
+    "dist/polyfill-legacy.js",
     "dist/polyfill.js",
     "dist/tool-manager.d.ts",
     "dist/tool-manager.js",
@@ -61,17 +64,23 @@ try {
     "dist/webidl.js",
     "package.json",
   ]);
-  assert.match(
-    readFileSync(join(installedPackage, "dist/polyfill.js"), "utf8"),
-    /SPDX-License-Identifier: Apache-2\.0/,
-    "dist/polyfill.js lost its licence banner: check esbuild's --legal-comments=inline",
-  );
+  for (const bundle of ["dist/polyfill.js", "dist/polyfill-legacy.js"]) {
+    assert.match(
+      readFileSync(join(installedPackage, bundle), "utf8"),
+      /SPDX-License-Identifier: Apache-2\.0/,
+      `${bundle} lost its licence banner: check esbuild's --legal-comments=inline`,
+    );
+  }
 
   // Compile outside this checkout so its source files cannot mask missing public types.
   writeFileSync(
     join(consumerDirectory, "consumer.ts"),
     `
     import '@w3c/webmcp-polyfill/auto';
+    import { installWebMCP } from '@w3c/webmcp-polyfill';
+    import type { WebMCP as LegacyEntry } from '@w3c/webmcp-polyfill/legacy';
+
+    void installWebMCP;
 
     const manager: WebMCP.ToolManager | undefined = window.toolManager;
     void manager?.registerTool({
@@ -128,6 +137,11 @@ try {
       return [result, omitted, explicitUndefined];
     }
 
+    // webmcp-types marks the members that the legacy entry adds as optional.
+    function registerLegacy(context: LegacyEntry.ModelContext) {
+      return context.registerTool?.({ name: 'legacy', description: 'Legacy', execute: () => null });
+    }
+
     function observe(manager: WebMCP.ToolManager): ToolCancelEvent {
       manager.addEventListener('toolactivated', (event) => {
         const activated: string = event.toolName;
@@ -163,9 +177,13 @@ try {
     "--input-type=module",
     "-e",
     `
-      import { installWebMCP } from '@w3c/webmcp-polyfill';
+      import assert from 'node:assert/strict';
+      import * as root from '@w3c/webmcp-polyfill';
       import '@w3c/webmcp-polyfill/auto';
-      installWebMCP();
+      import '@w3c/webmcp-polyfill/legacy';
+      // The legacy entry builds on the other modules directly, so the root exports nothing for it.
+      assert.deepEqual(Object.keys(root), ['installWebMCP']);
+      root.installWebMCP();
     `,
   ]);
   console.log(

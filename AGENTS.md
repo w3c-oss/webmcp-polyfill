@@ -4,8 +4,9 @@ This package implements the WebMCP Community Group draft. Aim to support the ful
 API; track missing behavior as implementation work. Use the official `webmcp-types`
 dependency; do not duplicate its declarations. Document browser restrictions with
 evidence for the affected behavior.
-No MCP server, MCP transport, extension product, navigator aliases, or legacy API
-compatibility belongs here.
+No MCP server, MCP transport, extension product, or navigator alias belongs here.
+Legacy API compatibility lives only in the opt-in `./legacy` entry, `src/legacy.ts`; the
+default entries implement the draft alone.
 
 ## Before changing behavior
 

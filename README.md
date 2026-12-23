@@ -63,7 +63,7 @@ console.log(result);
 registration.abort();
 ```
 
-If you'd rather install it yourself, call `installWebMCP()` from `@w3c/webmcp-polyfill`. Calling it more than once is fine. Neither entry point replaces a native `document.modelContext`, even a partial one, so a browser whose native implementation registers tools on `document.modelContext` gets no `window.toolManager`.
+If you'd rather install it yourself, call `installWebMCP()` from `@w3c/webmcp-polyfill`. Calling it more than once is fine. No entry point replaces a native `document.modelContext`, even a partial one, so a browser whose native implementation registers tools on `document.modelContext` gets no `window.toolManager`.
 
 ### Script tag
 
@@ -75,6 +75,24 @@ The package also ships a standalone build at `dist/polyfill.js`. Load it before 
 ```
 
 It installs `window.toolManager` and `document.modelContext` as soon as it runs.
+
+### Legacy `document.modelContext` API
+
+Earlier drafts, release 0.2.2 of this package, and native implementations that predate `window.toolManager` register and execute tools on `document.modelContext`. A page written that way can keep working while it migrates. Load the legacy entry in place of `auto`:
+
+```ts
+if (isSecureContext && !("modelContext" in document)) {
+  await import("@w3c/webmcp-polyfill/legacy");
+}
+```
+
+As a script, load `dist/polyfill-legacy.js` in place of `dist/polyfill.js`, not after it: the bundles are separate copies of the polyfill, and the second finds `document.modelContext` installed, adds nothing and logs a warning. If you call `installWebMCP()` yourself, import `@w3c/webmcp-polyfill/legacy` as well, without the check above; importing it installs. In TypeScript, `webmcp-types` declares the legacy members optional and deprecated, so call them as `document.modelContext?.registerTool?.(…)`.
+
+The legacy entry installs everything the default entry does, then adds the members `document.modelContext` had in release 0.2.2: `registerTool()` taking `title`, `description`, `inputSchema`, `outputSchema` and `annotations` beside `name`, `waitForToolsUntil()`, `executeTool()`, `ontoolactivated` and `ontoolcancel`.
+
+Both APIs work on the same tools: a tool registered through either one is returned by `getTools()`, its name cannot be registered again through the other, and `executeTool()` and `Tool.execute()` both run it.
+
+Load it in each frame that uses those members, or whose `Tool` objects another frame passes to `executeTool()`. It adds neither `navigator.modelContext` nor `provideContext()`, and like the default entry it leaves a native `document.modelContext` alone. The entry is temporary: it will be removed once Chrome ships `window.toolManager` and `Tool.execute()` in its stable channel ([#29](https://github.com/w3c-oss/webmcp-polyfill/issues/29)).
 
 ### Frameworks
 

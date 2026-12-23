@@ -49,6 +49,14 @@ export class ModelContextPolyfill extends EventTarget implements WebMCP.ModelCon
       return documentTools.getTools(fromOrigins);
     });
   }
+
+  /**
+   * The DocumentTools of a ModelContext, for the members that the legacy entry adds to this
+   * interface. Throws TypeError for any other value, as the members above do for their receiver.
+   */
+  static documentToolsOf(context: ModelContextPolyfill): DocumentTools {
+    return context.#documentTools;
+  }
 }
 
 export const modelContextConstructor = defineInterface(
