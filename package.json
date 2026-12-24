@@ -12,15 +12,17 @@
   ],
   "type": "module",
   "sideEffects": [
-    "./dist/auto.js"
+    "./dist/auto.js",
+    "./dist/legacy.js"
   ],
   "types": "./dist/index.d.ts",
   "exports": {
     ".": "./dist/index.js",
-    "./auto": "./dist/auto.js"
+    "./auto": "./dist/auto.js",
+    "./legacy": "./dist/legacy.js"
   },
   "scripts": {
-    "build": "tsc && esbuild src/auto.ts --bundle --format=iife --target=es2022 --minify --legal-comments=inline --outfile=dist/polyfill.js",
+    "build": "tsc && esbuild polyfill=src/auto.ts polyfill-legacy=src/legacy.ts --bundle --format=iife --target=es2022 --minify --legal-comments=inline --outdir=dist",
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "pnpm lint && pnpm build && pnpm typecheck && playwright test",
     "test:wpt": "pnpm build && node wpt/run.ts",

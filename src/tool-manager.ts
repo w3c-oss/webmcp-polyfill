@@ -62,9 +62,7 @@ export class ToolManagerPolyfill extends EventTarget implements WebMCP.ToolManag
     return promiseOperation(() => {
       const documentTools = this.#documentTools;
       const definition = readToolDefinition(tool);
-      const settings = readDictionary(options);
-      const exposedTo = readOriginSequence(settings.exposedTo);
-      const registrationSignal = readAbortSignal(settings.signal);
+      const { exposedTo, registrationSignal } = readRegistrationOptions(options);
 
       return documentTools.registerTool(definition, exposedTo, registrationSignal);
     });
@@ -91,12 +89,7 @@ export const toolManagerConstructor = defineInterface(
 // Web IDL reads and converts dictionary members in lexicographical order.
 function readToolDefinition(value: unknown): ToolDefinition {
   const descriptor = readDictionary(value);
-  const callback = requireMember(descriptor.execute, "execute");
-  if (typeof callback !== "function") {
-    throw new TypeError("execute must be a function");
-  }
-  // SAFETY: callability is checked above; inputs and results are converted at invocation.
-  const execute = callback as WebMCP.ToolExecuteCallback<object>;
+  const execute = readExecuteCallback(descriptor.execute);
   const name = toDOMString(requireMember(descriptor.name, "name"));
   const {
     title = "",
@@ -107,6 +100,28 @@ function readToolDefinition(value: unknown): ToolDefinition {
   } = readNaturalLanguageProperties(descriptor.naturalLanguageProperties) ?? {};
 
   return { name, title, description, annotations, inputSchema, outputSchema, execute };
+}
+
+// Exported for the legacy entry, whose registerTool() takes the same options.
+export function readRegistrationOptions(value: unknown): {
+  exposedTo: string[];
+  registrationSignal: AbortSignal | undefined;
+} {
+  const settings = readDictionary(value);
+  const exposedTo = readOriginSequence(settings.exposedTo);
+  const registrationSignal = readAbortSignal(settings.signal);
+
+  return { exposedTo, registrationSignal };
+}
+
+// Exported for the legacy entry, whose flat tool dictionary has the same member.
+export function readExecuteCallback(value: unknown): WebMCP.ToolExecuteCallback<object> {
+  const callback = requireMember(value, "execute");
+  if (typeof callback !== "function") {
+    throw new TypeError("execute must be a function");
+  }
+  // SAFETY: callability is checked above; inputs and results are converted at invocation.
+  return callback as WebMCP.ToolExecuteCallback<object>;
 }
 
 function readNaturalLanguageProperties(value: unknown) {
@@ -137,7 +152,8 @@ function readSchema(value: unknown, member: string): object {
   return schema;
 }
 
-function readAnnotations(value: unknown): WebMCP.ToolAnnotations | undefined {
+// Exported for the legacy entry, whose flat tool dictionary has the same member.
+export function readAnnotations(value: unknown): WebMCP.ToolAnnotations | undefined {
   if (value === undefined) {
     return undefined;
   }

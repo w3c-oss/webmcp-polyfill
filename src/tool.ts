@@ -16,7 +16,7 @@ import {
 
 /** One registration found by getTools(), and the document that registered it. */
 export interface ToolSnapshot {
-  /** The registration's tool id. Script never sees it. */
+  /** The registration's tool id. No Tool attribute exposes it. */
   id: string;
   /** Identifies the registering document, so a navigated window is not mistaken for it. */
   documentId: string;
@@ -46,10 +46,11 @@ export interface ToolState extends Omit<ToolSnapshot, "source" | "sourceDocument
 
 /**
  * A tool that has been registered and exposed to a document for execution.
+ * Exported for the legacy entry, which defines a getter on its prototype.
  *
  * @see https://webmachinelearning.github.io/webmcp/#tool-interface
  */
-class ToolPolyfill implements WebMCP.Tool {
+export class ToolPolyfill implements WebMCP.Tool {
   readonly #state: ToolState;
   // The discovering document's, which is the document this Tool executes for.
   readonly #documentTools: DocumentTools;
@@ -105,6 +106,14 @@ class ToolPolyfill implements WebMCP.Tool {
 
       return documentTools.executeTool(this.#state, inputObject, callerSignal);
     });
+  }
+
+  /**
+   * The associated members of a Tool created in this realm, and undefined for any other value.
+   * For the legacy entry's ModelContext.executeTool(), which takes a Tool as an argument.
+   */
+  static stateOf(value: unknown): ToolState | undefined {
+    return isObject(value) && #state in value ? value.#state : undefined;
   }
 }
 

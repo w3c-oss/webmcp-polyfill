@@ -40,25 +40,35 @@ const startupDiscoveryHtml = `<!doctype html>
 
 const blankHtml = "<!doctype html><title>WebMCP test</title>";
 const frameHtml = '<!doctype html><title>WebMCP frame</title><script src="/auto.js"></script>';
+const legacyHtml = '<!doctype html><title>WebMCP legacy</title><script src="/legacy.js"></script>';
 
 const pages: Record<string, string> = {
   "/": blankHtml,
   "/health": blankHtml,
   "/app": appHtml,
   "/frame": frameHtml,
+  "/legacy": legacyHtml,
   "/opaque": frameHtml,
   "/startup": startupHtml,
   "/startup-discovery": startupDiscoveryHtml,
+};
+
+const scripts: Record<string, string> = {
+  "/auto.js": "../../dist/polyfill.js",
+  "/legacy.js": "../../dist/polyfill-legacy.js",
+  "/app.js": "./app.js",
 };
 
 createServer(async (request, response) => {
   const path = new URL(request.url ?? "/", "http://localhost").pathname;
   response.setHeader("Cache-Control", "no-store");
   const page = pages[path];
+  // The package's ES modules, which import each other by relative path.
+  const moduleName = /^\/modules\/([a-z-]+\.js)$/.exec(path)?.[1];
+  const scriptPath = moduleName ? `../../dist/${moduleName}` : scripts[path];
 
   try {
-    if (path === "/auto.js" || path === "/app.js") {
-      const scriptPath = path === "/auto.js" ? "../../dist/polyfill.js" : "./app.js";
+    if (scriptPath) {
       const source = await readFile(new URL(scriptPath, import.meta.url));
       response.setHeader("Content-Type", "text/javascript");
       response.end(source);

@@ -57,6 +57,12 @@ export class DocumentTools {
     return tools;
   }
 
+  /**
+   * Whether toolactivated and toolcancel also fire at the ModelContext, where release 0.2.2 fired
+   * them. For every document of this realm; only the legacy entry turns it on.
+   */
+  static firesLifecycleEventsAtModelContext = false;
+
   /** The document's associated ModelContext. */
   readonly modelContext: ModelContextPolyfill;
   /** The document's associated ToolManager. */
@@ -263,7 +269,7 @@ export class DocumentTools {
           }
           callbackPending = false;
           callbackController.abort();
-          this.toolManager.dispatchEvent(new ToolCancelEvent("toolcancel", { toolName }));
+          this.#fireLifecycleEvent("toolcancel", toolName);
         });
       };
 
@@ -347,12 +353,22 @@ export class DocumentTools {
         // synchronous effects. If the callback detached this document, DOM's inner invoke skips
         // every listener because the ToolManager's relevant global is no longer fully active.
         // Listener exceptions are reported, not thrown.
-        this.toolManager.dispatchEvent(new ToolActivatedEvent("toolactivated", { toolName }));
+        this.#fireLifecycleEvent("toolactivated", toolName);
       };
 
       callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
       queueTask(dispatchTool);
     });
+  }
+
+  // toolactivated and toolcancel fire at the ToolManager of the tool's document.
+  // With the legacy entry, each then fires at its ModelContext as a second event.
+  #fireLifecycleEvent(type: keyof typeof lifecycleEvents, toolName: string): void {
+    const LifecycleEvent = lifecycleEvents[type];
+    this.toolManager.dispatchEvent(new LifecycleEvent(type, { toolName }));
+    if (DocumentTools.firesLifecycleEventsAtModelContext) {
+      this.modelContext.dispatchEvent(new LifecycleEvent(type, { toolName }));
+    }
   }
 
   #requireActiveWindow(): Window {
@@ -408,6 +424,8 @@ export class DocumentTools {
     });
   }
 }
+
+const lifecycleEvents = { toolactivated: ToolActivatedEvent, toolcancel: ToolCancelEvent };
 
 function isExposedTo(tool: StoredTool, ownerOrigin: string, callerOrigin: string): boolean {
   return ownerOrigin === callerOrigin || tool.exposedTo.includes(callerOrigin);
