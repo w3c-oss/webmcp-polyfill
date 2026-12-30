@@ -22,7 +22,7 @@ switch (browser) {
       "--install-webdriver",
       "--headless",
       "--no-enable-experimental",
-      "--binary-arg=--disable-features=WebMCP",
+      "--binary-arg=--disable-features=WebMCP,WebMCPv2",
     );
     break;
   }
@@ -42,6 +42,18 @@ switch (browser) {
   default:
     throw new Error(`Unsupported WPT_BROWSER: ${browser}; use chrome, firefox, or safari`);
 }
+
+// The tests of window.toolManager, of Tool, and of getTools() where they need nothing older. At the
+// pin, every other testharness file in /webmcp uses registerTool() or executeTool() of
+// document.modelContext, the removed events, declarative forms, or ToolSource.
+const includedTests = [
+  "/webmcp/idlharness.https.window.html",
+  "/webmcp/imperative/getTools-imperative-annotations.tentative.https.html",
+  "/webmcp/imperative/tool-manager-composition-under-ancestors.tentative.https.html",
+  "/webmcp/imperative/tool-manager-detached-window.tentative.https.html",
+  "/webmcp/imperative/tool-manager-register-tool.tentative.https.html",
+  "/webmcp/tool-source/tool-execute.tentative.https.html",
+];
 
 const pinnedRevision = readFileSync(new URL("./revision.txt", import.meta.url), "utf8").trim();
 const checkoutRevision = spawnSync("git", ["rev-parse", "HEAD"], {
@@ -126,8 +138,7 @@ const wptRun = spawnSync(
     browser === "safari" ? "1" : "4",
     "--retry-unexpected=0",
     "--no-manifest-download",
-    "--include",
-    "/webmcp",
+    ...includedTests.flatMap((path) => ["--include", path]),
     ...process.argv.slice(2),
     browser,
   ],
@@ -149,11 +160,11 @@ const subtests = results.flatMap((fileResult) => fileResult.subtests);
 const uniqueFiles = new Set(results.map((fileResult) => fileResult.test));
 
 // These counts belong to the pinned revision; an incomplete run must not pass.
-assert.equal(results.length, 85, "Expected all 85 WebMCP testharness files at the pin");
+assert.equal(results.length, 6, "Expected all 6 included testharness files at the pin");
 assert.equal(uniqueFiles.size, results.length, "WPT repeated a test file");
 assert.equal(
   subtests.length,
-  284,
+  127,
   "WPT subtest count changed; inspect the report and expectations",
 );
 const statusCounts = { PASS: 0, FAIL: 0, TIMEOUT: 0, NOTRUN: 0, PRECONDITION_FAILED: 0 };

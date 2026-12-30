@@ -21,7 +21,8 @@ export function isObject(value: unknown): value is object {
 // https://webidl.spec.whatwg.org/#es-dictionary
 export function readDictionary(value: unknown): Record<PropertyKey, unknown> {
   if (value == null) {
-    return {};
+    // Every member is missing, whatever the page added to Object.prototype.
+    return { __proto__: null };
   }
   if (!isObject(value)) {
     throw new TypeError("Expected a dictionary");
@@ -41,6 +42,20 @@ export function toDOMString(value: unknown): string {
 // https://webidl.spec.whatwg.org/#es-USVString
 export function toUSVString(value: unknown): string {
   return toDOMString(value).toWellFormed();
+}
+
+// https://webidl.spec.whatwg.org/#es-enumeration
+export function toEnumeration<Value extends string>(
+  value: unknown,
+  values: readonly Value[],
+  name: string,
+): Value {
+  const string = toDOMString(value);
+  const match = values.find((candidate) => candidate === string);
+  if (match === undefined) {
+    throw new TypeError(`${name} must be one of: ${values.join(", ")}`);
+  }
+  return match;
 }
 
 export function requireMember(value: unknown, name: string): unknown {
@@ -71,9 +86,9 @@ export function toPromise(value: unknown): Promise<unknown> {
 }
 
 // https://webidl.spec.whatwg.org/#dfn-perform-steps-once-promise-is-settled
-// Reacting marks the promise as handled, so a rejection is not reported as unhandled.
-export function reactToPromise(promise: Promise<unknown>, onSettled: () => void): void {
-  Reflect.apply(promiseThen, promise, [onSettled, onSettled]);
+// Reacting to a promise marks it as handled, so a rejection is not reported as unhandled.
+export function markAsHandled(promise: Promise<unknown>): void {
+  Reflect.apply(promiseThen, promise, [undefined, () => {}]);
 }
 
 // https://webidl.spec.whatwg.org/#es-sequence
@@ -130,7 +145,7 @@ async function rejectWith(reason: unknown): Promise<never> {
  * Makes `prototype` the interface prototype object of a new interface object, and returns that
  * object. Web IDL exposes a non-constructible interface with enumerable prototype members.
  *
- * Every own string-keyed property of `prototype` is a member; a symbol-keyed one stays hidden.
+ * Every own string-keyed property of `prototype` is a member.
  *
  * @param parent The interface object of the inherited interface, if there is one.
  * @see https://webidl.spec.whatwg.org/#es-interfaces

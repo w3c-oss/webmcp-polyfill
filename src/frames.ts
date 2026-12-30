@@ -1,23 +1,16 @@
 import type { WebMCP } from "webmcp-types";
+import { readAnnotations, type ToolAnnotationHints } from "./messages.js";
 import type { ToolSnapshot } from "./tool.js";
 
 /** Tool metadata as its owner stores it and as frames exchange it. */
 export interface ToolMetadata extends Pick<WebMCP.Tool, "name" | "title" | "description"> {
   // The registration's tool id; registering again under the same name creates a new one.
   id: string;
-  annotations: WebMCP.ToolAnnotations | undefined;
+  annotations: ToolAnnotationHints | undefined;
   // Snapshots at registration; each discovery result parses a fresh copy.
   serializedSchema: string | undefined;
   serializedOutputSchema: string | undefined;
 }
-
-// Lexicographical, the order in which Web IDL reads dictionary members.
-export const annotationNames = [
-  "consequentialHint",
-  "debugging",
-  "readOnlyHint",
-  "untrustedContentHint",
-] as const satisfies readonly (keyof WebMCP.ToolAnnotations)[];
 
 interface Handlers {
   getTools(callerOrigin: string): ToolMetadata[];
@@ -31,7 +24,6 @@ interface Handlers {
 }
 
 type Request =
-  | { kind: "permission"; childIndex: number; childOrigin: string }
   | { kind: "getTools" }
   | { kind: "execute"; documentId: string; toolId: string; input: string }
   | { kind: "changed" };
@@ -41,7 +33,7 @@ interface ToolList {
   tools: ToolMetadata[];
 }
 
-type ReplyValue = boolean | ToolList | string | undefined;
+type ReplyValue = ToolList | string | undefined;
 
 interface Session {
   peer: Window;
@@ -49,7 +41,7 @@ interface Session {
 }
 
 const protocol = "webmcp-polyfill";
-// Bounds handshakes, discovery, and permission replies; author code has no deadline.
+// Bounds handshakes and discovery replies; author code has no deadline.
 const deadline = 500;
 const NativeDOMException = globalThis.DOMException;
 
@@ -100,21 +92,6 @@ export class FrameBridge {
         this.#started.resolve();
       }, deadline);
     }
-  }
-
-  async allowed(): Promise<boolean> {
-    if (this.#hidden) {
-      return false;
-    }
-    return this.#documentAllowed(this.#document);
-  }
-
-  // allowed() without waiting on other frames: undefined when only a cross-origin parent can answer.
-  allowedNow(): boolean | undefined {
-    if (this.#hidden) {
-      return false;
-    }
-    return readAncestorToolsPolicy(this.#document);
   }
 
   async getTools(fromOrigins: string[]): Promise<ToolSnapshot[]> {
@@ -183,17 +160,17 @@ export class FrameBridge {
 
   #request(
     target: Window,
-    origins: string[] | undefined,
+    origins: string[],
     request: Request,
     signal?: AbortSignal,
   ): Promise<{ value: unknown; origin: string }> {
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
       if (this.#hidden) {
-        reject(new NativeDOMException("The document is not active.", "InvalidStateError"));
+        reject(new NativeDOMException("The document is not active", "InvalidStateError"));
         return;
       }
-      // executeTool() rejects a target that is already closed, so one closed since has unloaded.
+      // Tool.execute() rejects a target that is already closed, so one closed since has unloaded.
       if (target.closed) {
         reject(executionError("AbortError"));
         return;
@@ -219,7 +196,13 @@ export class FrameBridge {
         close();
         reject(error);
       };
-      const abort = (): void => fail(signal?.reason);
+      const abort = (): void => {
+        if (peerOrigin === undefined) {
+          reject(signal?.reason);
+        } else {
+          fail(signal?.reason);
+        }
+      };
       const expire = (): void => {
         if (peerOrigin === undefined) {
           this.#forget(target);
@@ -234,7 +217,7 @@ export class FrameBridge {
           return;
         }
         this.#handshakes.delete(id);
-        if (origins && !origins.includes(event.origin)) {
+        if (!origins.includes(event.origin)) {
           // A Tool's origin is its registering document's, so for an execution a different origin
           // means that document is gone. Elsewhere, the tools are not exposed to this caller.
           fail(executionError(request.kind === "execute" ? "InvalidStateError" : "NotFoundError"));
@@ -242,11 +225,15 @@ export class FrameBridge {
         }
         peerOrigin = event.origin;
         clearTimeout(timer);
-        if (request.kind !== "execute" && request.kind !== "changed") {
+        if (request.kind === "getTools") {
           timer = setTimeout(expire, deadline);
         }
         // The port reaches the document that answered, even if its window navigates afterwards.
         port1.postMessage(request);
+        // The caller aborted meanwhile: the tool still runs, then sees its signal aborted.
+        if (signal?.aborted) {
+          fail(signal.reason);
+        }
       };
 
       let timer = setTimeout(expire, deadline);
@@ -290,7 +277,7 @@ export class FrameBridge {
       !source ||
       !isWindow(source) ||
       !this.#related(source) ||
-      // An opaque origin cannot be named by exposedTo, fromOrigins, or an allow attribute.
+      // An opaque origin cannot be named by exposedToOrigins or fromOrigins.
       event.origin === "null" ||
       this.#hidden
     ) {
@@ -393,30 +380,6 @@ export class FrameBridge {
     if (!this.#related(source)) {
       throw executionError("InvalidStateError");
     }
-    if (request.kind === "permission") {
-      const { childIndex, childOrigin } = request;
-      if (
-        typeof childIndex !== "number" ||
-        !Number.isInteger(childIndex) ||
-        childIndex < 0 ||
-        typeof childOrigin !== "string"
-      ) {
-        throw executionError("OperationError");
-      }
-      return this.#childPermission(childIndex, childOrigin);
-    }
-    if (!(await this.allowed())) {
-      // A document that may not use the API cannot register tools, so it has none to find.
-      throw executionError(this.#hidden ? "AbortError" : "NotFoundError");
-    }
-    if (!(await this.#sourceAllowed(source, origin))) {
-      throw executionError("NotAllowedError");
-    }
-    // The checks above may have waited on other frames.
-    if (!this.#related(source)) {
-      throw executionError("InvalidStateError");
-    }
-    signal.throwIfAborted();
     if (request.kind === "getTools") {
       return { documentId: this.documentId, tools: this.#handlers.getTools(origin) };
     }
@@ -437,86 +400,6 @@ export class FrameBridge {
       return undefined;
     }
     throw executionError("OperationError");
-  }
-
-  async #childPermission(childIndex: number, childOrigin: string): Promise<boolean> {
-    // Windows cannot cross postMessage, so the asker names the child by its index here.
-    const child: Window | undefined = this.#window[childIndex];
-    return (
-      child !== undefined &&
-      (await this.allowed()) &&
-      childAllowed(this.#document, child, childOrigin)
-    );
-  }
-
-  async #documentAllowed(owner: Document): Promise<boolean> {
-    const view = activeWindow(owner);
-    if (!view) {
-      return false;
-    }
-    const policy = readToolsPolicy(owner);
-    if (policy !== undefined) {
-      return policy;
-    }
-    if (view === view.parent) {
-      return true;
-    }
-    // Firefox has no ancestorOrigins; there the parent is simply tried.
-    const parentOrigin = view.location.ancestorOrigins?.[0];
-    const parentDocument = readDocument(
-      view.parent,
-      parentOrigin === undefined || parentOrigin === view.origin,
-    );
-    if (!parentDocument) {
-      return this.#parentPermission(view, view.origin);
-    }
-    return (
-      childAllowed(parentDocument, view, view.origin) &&
-      (await this.#documentAllowed(parentDocument))
-    );
-  }
-
-  async #sourceAllowed(source: Window, origin: string): Promise<boolean> {
-    const sourceDocument = readDocument(source, origin === this.#window.origin);
-    return sourceDocument
-      ? this.#documentAllowed(sourceDocument)
-      : this.#parentPermission(source, origin);
-  }
-
-  async #parentPermission(child: Window, origin: string): Promise<boolean> {
-    const parent = child.parent;
-    if (parent === child) {
-      return true;
-    }
-    let childIndex = -1;
-    for (let index = 0; index < parent.length; index++) {
-      if (parent[index] === child) {
-        childIndex = index;
-        break;
-      }
-    }
-    if (childIndex < 0) {
-      return false;
-    }
-    if (parent === this.#window) {
-      return (await this.allowed()) && childAllowed(this.#document, child, origin);
-    }
-    await this.#started.promise;
-    // A parent without the polyfill cannot vouch for its frames.
-    if (!this.#knownPeers.has(parent)) {
-      return false;
-    }
-    try {
-      const reply = await this.#request(parent, undefined, {
-        kind: "permission",
-        childIndex,
-        childOrigin: origin,
-      });
-      // A parent's reply cannot grant permission denied by an ancestor.
-      return reply.value === true && (await this.#sourceAllowed(parent, reply.origin));
-    } catch {
-      return false;
-    }
   }
 
   #related(peer: Window): boolean {
@@ -626,37 +509,6 @@ export class FrameBridge {
   }
 }
 
-function childAllowed(owner: Document, child: Window, origin: string): boolean {
-  const ownerOrigin = owner.defaultView?.origin;
-  const frame = findFrame(owner, child, origin === ownerOrigin);
-  if (!frame) {
-    return false;
-  }
-  const directive = (frame.getAttribute("allow") ?? "")
-    .split(";")
-    .map((part) => part.trim().split(/\s+/u))
-    .find(([name]) => name === "tools");
-  if (!directive) {
-    return origin === ownerOrigin;
-  }
-  // A bare "tools" delegates to the origin of the src attribute.
-  const sources = directive.length === 1 ? ["'src'"] : directive.slice(1);
-  if (sources.includes("'none'")) {
-    return false;
-  }
-  // A frame with srcdoc, no src, or an about: URL takes its owner's origin.
-  const src = frame.hasAttribute("srcdoc") ? null : frame.getAttribute("src");
-  const srcURL = src ? URL.parse(src, owner.baseURI) : null;
-  const sourceOrigin = !src || srcURL?.protocol === "about:" ? ownerOrigin : srcURL?.origin;
-  return sources.some(
-    (source) =>
-      source === "*" ||
-      (source === "'self'" && origin === ownerOrigin) ||
-      (source === "'src'" && origin === sourceOrigin) ||
-      source === origin,
-  );
-}
-
 // WebKit reports a blocked cross-origin access even when the error is caught, so a window is
 // read only when the origins say the read can succeed.
 function readDocument(view: Window, sameOrigin: boolean): Document | undefined {
@@ -670,86 +522,9 @@ function readDocument(view: Window, sameOrigin: boolean): Document | undefined {
   }
 }
 
-function findFrame(owner: Document, child: Window, sameOrigin: boolean): Element | undefined {
-  if (sameOrigin) {
-    try {
-      const frame = child.frameElement;
-      // Compare documents; instanceof fails when `owner` belongs to another realm.
-      if (frame?.ownerDocument === owner) {
-        return frame;
-      }
-    } catch {
-      // The claimed origin was wrong; the owner's own DOM still names its frames.
-    }
-  }
-  return searchFrames(owner, child);
-}
-
-// Unlike frameElement, a DOM search cannot enter closed shadow roots.
-function searchFrames(root: Document | ShadowRoot, child: Window): Element | undefined {
-  const frames = root.querySelectorAll<HTMLIFrameElement | HTMLFrameElement>("iframe, frame");
-  for (const frame of frames) {
-    if (frame.contentWindow === child) {
-      return frame;
-    }
-  }
-  for (const element of root.querySelectorAll("*")) {
-    if (!element.shadowRoot) {
-      continue;
-    }
-    const frame = searchFrames(element.shadowRoot, child);
-    if (frame) {
-      return frame;
-    }
-  }
-  return undefined;
-}
-
 export function activeWindow(owner: Document): Window | undefined {
   const view = owner.defaultView;
   return view && !view.closed && view.document === owner ? view : undefined;
-}
-
-export function readToolsPolicy(owner: Document): boolean | undefined {
-  // Neither policy interface is in TypeScript's DOM library.
-  const source: Document & { permissionsPolicy?: unknown; featurePolicy?: unknown } = owner;
-  const policy = record(source.permissionsPolicy ?? source.featurePolicy);
-  if (typeof policy?.features !== "function" || typeof policy.allowsFeature !== "function") {
-    return undefined;
-  }
-  const features: unknown = policy.features();
-  return Array.isArray(features) && features.includes("tools")
-    ? Boolean(policy.allowsFeature("tools"))
-    : undefined;
-}
-
-// The synchronous part of FrameBridge's #documentAllowed(), for operations that throw rather than
-// reject: undefined where a cross-origin ancestor would have to answer by message.
-export function readAncestorToolsPolicy(owner: Document): boolean | undefined {
-  const view = activeWindow(owner);
-  if (!view) {
-    return false;
-  }
-  const policy = readToolsPolicy(owner);
-  if (policy !== undefined) {
-    return policy;
-  }
-  if (view === view.parent) {
-    return true;
-  }
-  // Firefox has no ancestorOrigins; there the parent is simply tried.
-  const parentOrigin = view.location.ancestorOrigins?.[0];
-  const parentDocument = readDocument(
-    view.parent,
-    parentOrigin === undefined || parentOrigin === view.origin,
-  );
-  if (!parentDocument) {
-    return undefined;
-  }
-  if (!childAllowed(parentDocument, view, view.origin)) {
-    return false;
-  }
-  return readAncestorToolsPolicy(parentDocument);
 }
 
 function toToolSnapshots(
@@ -805,35 +580,27 @@ function readToolMetadata(value: unknown): ToolMetadata {
   ) {
     throw new TypeError("Invalid tool metadata from the frame");
   }
-  const metadata: ToolMetadata = {
+  return {
     id: tool.id,
     name: tool.name,
     title: tool.title,
     description: tool.description,
-    annotations: undefined,
+    annotations: readAnnotations(readHintStrings(tool.annotations)),
     serializedSchema: readOptionalString(tool.serializedSchema),
     serializedOutputSchema: readOptionalString(tool.serializedOutputSchema),
   };
-  if (tool.annotations === undefined) {
-    return metadata;
+}
+
+// Web IDL converts a hint to a string, which can take forever for another window's sparse array.
+function readHintStrings(value: unknown): object | undefined {
+  if (value === undefined) {
+    return undefined;
   }
-  const hints = record(tool.annotations);
-  if (!hints) {
-    throw new TypeError("Invalid tool annotations from the frame");
+  const hints = record(value);
+  if (!hints || Object.values(hints).some((hint) => typeof hint !== "string")) {
+    throw new TypeError("Invalid annotations from the frame");
   }
-  const annotations: WebMCP.ToolAnnotations = {};
-  for (const name of annotationNames) {
-    const hint = hints[name];
-    if (hint === undefined) {
-      continue;
-    }
-    if (typeof hint !== "boolean") {
-      throw new TypeError(`Invalid ${name} annotation from the frame`);
-    }
-    annotations[name] = hint;
-  }
-  metadata.annotations = annotations;
-  return metadata;
+  return hints;
 }
 
 function readWindowMessage(value: unknown): { kind: string; id: string } | undefined {
@@ -872,8 +639,7 @@ function isWindow(value: MessageEventSource): value is Window {
 
 // The first three names are the draft's tool execution errors:
 // https://webmachinelearning.github.io/webmcp/#tool-execution-error
-// InvalidStateError and NotAllowedError come from other executeTool() steps; each operation that
-// Permissions Policy denies throws the same NotAllowedError. Protocol failures without a draft
+// InvalidStateError comes from other Tool.execute() steps. Protocol failures without a draft
 // counterpart, such as a malformed reply, are reported as OperationError.
 // The messages are Chromium's: https://crrev.com/c/8546218
 const executionFailures = {
@@ -881,7 +647,6 @@ const executionFailures = {
   OperationError: "Tool execution failed.",
   AbortError: "Tool execution aborted.",
   InvalidStateError: "Target frame is not accessible.",
-  NotAllowedError: 'Access to the feature "tools" is disallowed by permissions policy.',
 } as const;
 
 export type ExecutionFailure = keyof typeof executionFailures;

@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("loading the polyfill preserves the real native context and registered tools", async ({
+test("loading the polyfill preserves the real native context, its tools, and its tool manager", async ({
   page,
   browser,
 }, testInfo) => {
@@ -16,21 +16,27 @@ test("loading the polyfill preserves the real native context and registered tool
       description: "Native tool",
       execute: () => ({ native: true }),
     });
-    return { context, getter };
+    return { context, getter, manager: window.toolManager };
   });
 
   await page.addScriptTag({ url: "/auto.js" });
 
-  const outcome = await page.evaluate(async ({ context, getter }) => {
+  const outcome = await page.evaluate(async ({ context, getter, manager }) => {
     const currentGetter = Object.getOwnPropertyDescriptor(Document.prototype, "modelContext")!.get;
     const tools = await document.modelContext!.getTools();
     return {
       sameContext: document.modelContext === context,
       sameGetter: currentGetter === getter,
       tools: tools.map((tool) => tool.name),
+      sameManager: window.toolManager === manager,
     };
   }, original);
-  expect(outcome).toEqual({ sameContext: true, sameGetter: true, tools: ["native"] });
+  expect(outcome).toEqual({
+    sameContext: true,
+    sameGetter: true,
+    tools: ["native"],
+    sameManager: true,
+  });
 
   await testInfo.attach("browser.json", {
     body: JSON.stringify({ version: browser.version() }),

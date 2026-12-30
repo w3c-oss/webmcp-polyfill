@@ -19,7 +19,7 @@ export default defineConfig({
       name: "chromium",
       use: {
         browserName: "chromium",
-        launchOptions: { args: ["--disable-features=WebMCP"] },
+        launchOptions: { args: ["--disable-features=WebMCP,WebMCPv2"] },
       },
     },
     { name: "firefox", use: { browserName: "firefox" } },
@@ -30,7 +30,7 @@ export default defineConfig({
       testIgnore: [],
       use: {
         browserName: "chromium",
-        launchOptions: { args: ["--enable-features=WebMCP"] },
+        launchOptions: { args: ["--enable-features=WebMCP,WebMCPv2"] },
       },
     },
   ],
