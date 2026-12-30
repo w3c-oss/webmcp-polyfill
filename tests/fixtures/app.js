@@ -63,7 +63,7 @@ document.getElementById("execute")?.addEventListener("click", async () => {
       throw new Error("The counter tool is not registered");
     }
     const amount = Number(amountInput.value);
-    executionResult.textContent = await tool.execute({ amount });
+    executionResult.textContent = JSON.stringify(await tool.execute({ amount }));
   } catch (error) {
     executionResult.textContent = error instanceof Error ? error.name : String(error);
   }

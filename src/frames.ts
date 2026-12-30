@@ -11,8 +11,11 @@ import {
   readWindowMessage,
   send,
   windowMessage,
+  type ClonedReason,
   type ExecutionFailure,
+  type ExecutionOutcome,
   type ToolMetadata,
+  type ToolValue,
 } from "./messages.js";
 import type { ToolState } from "./tool.js";
 import { addAbortSteps, isWindow, originOf } from "./webidl.js";
@@ -35,9 +38,9 @@ interface Handlers {
   execute(
     callerOrigin: string,
     toolId: string,
-    input: string,
+    input: ToolValue,
     signal: AbortSignal,
-  ): Promise<string>;
+  ): Promise<ExecutionOutcome>;
 }
 
 interface Channel {
@@ -228,9 +231,9 @@ export class FrameBridge {
   execute(
     target: Window,
     { origin, documentId, id: toolId }: ToolState,
-    input: string,
+    input: ToolValue,
     signal: AbortSignal | undefined,
-  ): Promise<string> {
+  ): Promise<ExecutionOutcome> {
     return new Promise((resolve, reject) => {
       // The draft only executes tools within one traversable navigable: this frame tree.
       if (!this.#inTree(target)) {
@@ -240,6 +243,8 @@ export class FrameBridge {
 
       let port: MessagePort | undefined;
       let finished = false;
+      // Set once the tool has rejected, while its reason is still on the way.
+      let rejectionMessage: string | undefined;
 
       const finish = (settle: () => void): void => {
         if (finished) {
@@ -257,6 +262,9 @@ export class FrameBridge {
         }
         finish(() => reject(error));
       };
+      const finishRejection = (message: string, reason: ClonedReason | null): void => {
+        finish(() => resolve({ rejection: { message, reason } }));
+      };
       const targetUnloaded = (): void => fail(executionError("AbortError"));
       const stopWatching = this.#watch(target, targetUnloaded, targetUnloaded);
       const removeAbortSteps = addAbortSteps(signal, fail);
@@ -271,13 +279,26 @@ export class FrameBridge {
         }
         port.onmessage = (event: MessageEvent<unknown>) => {
           const reply = readReply(event.data);
-          if (reply?.kind === "result") {
-            finish(() => resolve(reply.value));
+          if (rejectionMessage !== undefined) {
+            finishRejection(rejectionMessage, reply?.kind === "reason" ? reply.reason : null);
+          } else if (reply?.kind === "rejected") {
+            rejectionMessage = reply.message;
+          } else if (reply?.kind === "result" && "json" in reply.value === "json" in input) {
+            // A tool that was sent JSON answers with JSON, and any other with a structured clone.
+            finish(() => resolve({ result: reply.value }));
           } else {
             fail(executionError(reply?.kind === "error" ? reply.name : "OperationError"));
           }
         };
-        port.onmessageerror = () => fail(executionError("OperationError"));
+        port.onmessageerror = () => {
+          // Only a structured clone can fail to deserialize: the reason a tool rejected with,
+          // which the caller then does without, or a tool's result.
+          if (rejectionMessage !== undefined) {
+            finishRejection(rejectionMessage, null);
+          } else {
+            fail(executionError("DataCloneError"));
+          }
+        };
         send(port, { kind: "execute", documentId, toolId, input });
         // The caller aborted meanwhile: the tool still runs, then sees its signal aborted.
         if (finished) {
@@ -421,10 +442,15 @@ export class FrameBridge {
     // This document unloading ends the request; if the requester left, no one reads the answer.
     const stopWatching = this.#watch(source, cancel, () => fail("AbortError"));
 
-    const execute = async (toolId: string, input: string): Promise<void> => {
+    const execute = async (toolId: string, input: ToolValue): Promise<void> => {
       try {
-        const result = await this.#handlers.execute(origin, toolId, input, controller.signal);
-        send(port, { kind: "result", value: result });
+        const outcome = await this.#handlers.execute(origin, toolId, input, controller.signal);
+        if ("result" in outcome) {
+          send(port, { kind: "result", value: outcome.result });
+        } else {
+          send(port, { kind: "rejected", message: outcome.rejection.message });
+          send(port, { kind: "reason", reason: outcome.rejection.reason });
+        }
         close();
       } catch (error) {
         fail(isExecutionError(error) ? error.name : "OperationError");
@@ -456,7 +482,8 @@ export class FrameBridge {
         void execute(request.toolId, request.input);
       }
     };
-    port.onmessageerror = () => fail("OperationError");
+    // Only a tool's input can fail to deserialize.
+    port.onmessageerror = () => fail("DataCloneError");
     source.postMessage(windowMessage("ready", id), origin);
   }
 

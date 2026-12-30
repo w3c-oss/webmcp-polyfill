@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { defineOutcomeOf } from "./fixtures/outcome-of.js";
 
+// A tool with natural language properties exchanges JSON; one without exchanges structured clones.
 const jsonTool = {
   description: "A tool that the browser's agent could call",
   inputSchema: { type: "object" },
@@ -129,7 +130,7 @@ test("concurrent calls to the same tool have independent cancellation", async ({
 
   expect(outcome).toEqual({
     first: "first only",
-    second: '{"second":true}',
+    second: { second: true },
     aborted: [true, false],
   });
 });
@@ -157,8 +158,7 @@ test("executes copied object and array inputs with a fresh callback signal", asy
     const tool = source.tools[0]!;
     const pending = tool.execute(input, { signal: caller.signal });
     input.nested.value = 9;
-    const results = [await pending, await tool.execute([1, 2]), await tool.execute()];
-    return results.map((result) => JSON.parse(result));
+    return [await pending, await tool.execute([1, 2]), await tool.execute()];
   }, jsonTool);
 
   expect(outcome).toEqual([
@@ -201,63 +201,473 @@ test("rejects inputs that are not objects and preserves input serialization erro
 
   expect(outcome).toEqual({
     json: ["TypeError", "TypeError", "TypeError", "RangeError"],
-    plain: ["TypeError", "TypeError", "TypeError", "RangeError"],
+    // Structured cloning cannot copy a function, and never calls toJSON().
+    plain: ["TypeError", "TypeError", "TypeError", "DataCloneError"],
   });
 });
 
-test("serializes results as JSON and rejects callback or serialization failures", async ({
+test("a tool with natural language properties resolves with a JSON copy of its result", async ({
   page,
 }) => {
   const pageErrors: Error[] = [];
   page.on("pageerror", (error) => pageErrors.push(error));
-  const results = await page.evaluate(async () => {
+  // Nothing checks a result against outputSchema, which most of these contradict.
+  const properties = { ...jsonTool, outputSchema: { type: "object" } };
+  const outcome = await page.evaluate(async (naturalLanguageProperties) => {
     const manager = window.toolManager!;
     const source = new ToolSource(window);
     const circular = {};
     Object.assign(circular, { self: circular });
+    const returned = { success: true, when: new Date(0), skipped: undefined };
+    const results: Record<string, unknown> = {
+      string: "hello",
+      null: null,
+      number: 42,
+      array: [1, "two", null],
+      object: returned,
+      undefined: undefined,
+      circular,
+      bigint: 1n,
+      function: () => {},
+      toJSON: {
+        toJSON() {
+          throw new RangeError("result");
+        },
+      },
+    };
 
     await manager.registerTool({
       name: "x",
-      execute({ value }) {
-        if (value === "throw") {
-          throw new Error("callback");
-        }
-        if (value === "circular") {
-          return circular;
-        }
-        if (value === "undefined") {
-          return undefined;
-        }
-        return value;
-      },
+      naturalLanguageProperties,
+      execute: ({ value }) => results[String(value)],
     });
 
     const tool = source.tools[0]!;
-    const output = [];
-    for (const value of ["hello", null, 42, { success: true }, "throw", "circular", "undefined"]) {
+    const output: Record<string, unknown> = {};
+    for (const value of Object.keys(results)) {
       try {
-        output.push(await tool.execute({ value }));
+        output[value] = await tool.execute({ value });
       } catch (error) {
-        if (!(error instanceof Error)) {
+        if (!(error instanceof DOMException)) {
           throw error;
         }
-        output.push(error.name);
+        output[value] = `${error.name}: ${error.message}`;
       }
     }
 
+    return { output, copied: output.object !== returned };
+  }, properties);
+
+  const unserializable = "OperationError: Tool execution failed.";
+  expect(outcome).toEqual({
+    output: {
+      string: "hello",
+      null: null,
+      number: 42,
+      array: [1, "two", null],
+      object: { success: true, when: "1970-01-01T00:00:00.000Z" },
+      // JSON cannot represent undefined, which a callback that returns nothing fulfills with.
+      undefined: null,
+      circular: unserializable,
+      bigint: unserializable,
+      function: unserializable,
+      toJSON: unserializable,
+    },
+    copied: true,
+  });
+  expect(pageErrors).toEqual([]);
+});
+
+test("a tool without natural language properties exchanges structured clones", async ({ page }) => {
+  const outcome = await page.evaluate(async () => {
+    const manager = window.toolManager!;
+    const source = new ToolSource(window);
+    const received: unknown[] = [];
+    await manager.registerTool({
+      name: "clone",
+      execute(input) {
+        received.push(input);
+        return input;
+      },
+    });
+    await manager.registerTool({ name: "function", execute: () => () => {} });
+    await manager.registerTool({ name: "nothing", execute: () => undefined });
+    const [clone, returnsFunction, returnsNothing] = source.tools;
+
+    const input: { map: Map<string, Date>; self?: unknown } = {
+      map: new Map([["when", new Date(5)]]),
+    };
+    input.self = input;
+    // Structured cloning copies enumerable own properties, and never calls toJSON().
+    Object.defineProperty(input, "toJSON", {
+      value() {
+        throw new Error("Called toJSON()");
+      },
+    });
+    const result: unknown = await clone!.execute(input);
+    const describe = (value: unknown) => {
+      // SAFETY: a value without these members fails the test.
+      const copy = value as typeof input;
+      return {
+        copied: copy !== input,
+        cyclic: copy.self === copy,
+        when: copy.map.get("when")!.getTime(),
+      };
+    };
+    return {
+      input: describe(received[0]),
+      result: describe(result),
+      resultIsNotInput: result !== received[0],
+      // A function cannot be cloned: as input it fails in execute(), as a result in the tool.
+      functionInput: await outcomeOf(() => clone!.execute({ value: () => {} })),
+      calls: received.length,
+      functionResult: await outcomeOf(() => returnsFunction!.execute()),
+      undefinedResult: await returnsNothing!.execute().then((value: unknown) => typeof value),
+      // An array is an object, so it is a valid input, and it may hold what JSON cannot.
+      array: await outcomeOf(() => clone!.execute([1n])),
+    };
+  });
+
+  const copy = { copied: true, cyclic: true, when: 5 };
+  expect(outcome).toEqual({
+    input: copy,
+    result: copy,
+    resultIsNotInput: true,
+    functionInput: "DataCloneError",
+    calls: 1,
+    functionResult: "OperationError",
+    undefinedResult: "undefined",
+    array: "resolved",
+  });
+});
+
+test("a callback that rejects or throws rejects the call with a ToolExecutionError", async ({
+  page,
+}) => {
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error));
+  const outcome = await page.evaluate(async (naturalLanguageProperties) => {
+    const manager = window.toolManager!;
+    const source = new ToolSource(window);
+    const reason = new RangeError("out of range");
+
+    await manager.registerTool({
+      name: "rejects",
+      naturalLanguageProperties,
+      execute: () => Promise.reject(reason),
+    });
+    await manager.registerTool({
+      name: "throws",
+      execute() {
+        throw reason;
+      },
+    });
+
+    const outcomes: Record<string, unknown> = {};
+    for (const tool of source.tools) {
+      const error: unknown = await tool.execute({}).then(
+        () => "resolved",
+        (rejection: unknown) => rejection,
+      );
+      if (!(error instanceof ToolExecutionError)) {
+        throw new Error(`${tool.name} did not reject with a ToolExecutionError`);
+      }
+      const cause: unknown = error.cause;
+      outcomes[tool.name] = {
+        isDOMException: error instanceof DOMException,
+        prototype: Object.getPrototypeOf(error) === ToolExecutionError.prototype,
+        name: error.name,
+        message: error.message,
+        code: error.code,
+        causeIsRangeError: cause instanceof RangeError,
+        causeMessage: cause instanceof Error && cause.message,
+        causeIsCopy: cause !== reason,
+        sameCauseEachRead: error.cause === cause,
+      };
+    }
+    return outcomes;
+  }, jsonTool);
+
+  const rejection = {
+    isDOMException: true,
+    prototype: true,
+    name: "ToolExecutionError",
+    message: "out of range",
+    code: 0,
+    causeIsRangeError: true,
+    causeMessage: "out of range",
+    causeIsCopy: true,
+    sameCauseEachRead: true,
+  };
+  expect(outcome).toEqual({ rejects: rejection, throws: rejection });
+  expect(pageErrors).toEqual([]);
+});
+
+test("a ToolExecutionError's message is the reason's message, or else its string conversion", async ({
+  page,
+}) => {
+  const outcome = await page.evaluate(async () => {
+    const manager = window.toolManager!;
+    const source = new ToolSource(window);
+    const reasons: Record<string, unknown> = {
+      error: new Error("boom"),
+      domException: new DOMException("denied", "NotAllowedError"),
+      string: "plain string",
+      number: 42,
+      null: null,
+      undefined: undefined,
+      object: { code: 7 },
+      messageProperty: { message: "custom" },
+      numericMessage: { message: 5 },
+      undefinedMessage: { message: undefined, toString: () => "converted" },
+      // ToString throws for a Symbol, and a Symbol cannot be cloned.
+      symbol: Symbol("reason"),
+      symbolMessage: { message: Symbol("message") },
+      throwingMessage: {
+        get message() {
+          throw new Error("message getter");
+        },
+        toString: () => "unused",
+      },
+      throwingToString: {
+        toString() {
+          throw new Error("toString");
+        },
+      },
+      function: Object.assign(() => {}, { message: "from a function" }),
+    };
+
+    await manager.registerTool({
+      name: "rejects",
+      execute: ({ reason }) => Promise.reject(reasons[String(reason)]),
+    });
+
+    const tool = source.tools[0]!;
+    const output: Record<string, unknown> = {};
+    for (const reason of Object.keys(reasons)) {
+      const error: unknown = await tool
+        .execute({ reason })
+        .catch((rejection: unknown) => rejection);
+      if (!(error instanceof ToolExecutionError)) {
+        throw new Error(`${reason} did not reject with a ToolExecutionError`);
+      }
+      const cause: unknown = error.cause;
+      let described: unknown = cause;
+      if (cause instanceof DOMException) {
+        described = `DOMException ${cause.name}: ${cause.message}`;
+      } else if (cause instanceof Error) {
+        described = `${cause.name}: ${cause.message}`;
+      } else if (cause === undefined) {
+        described = "undefined";
+      }
+      output[reason] = [error.message, described];
+    }
     return output;
   });
 
-  expect(results).toEqual([
-    '"hello"',
-    "null",
-    "42",
-    '{"success":true}',
-    "OperationError",
-    "OperationError",
-    "OperationError",
-  ]);
-  expect(pageErrors).toEqual([]);
+  expect(outcome).toEqual({
+    error: ["boom", "Error: boom"],
+    domException: ["denied", "DOMException NotAllowedError: denied"],
+    string: ["plain string", "plain string"],
+    number: ["42", 42],
+    null: ["null", null],
+    undefined: ["undefined", "undefined"],
+    object: ["[object Object]", { code: 7 }],
+    messageProperty: ["custom", { message: "custom" }],
+    numericMessage: ["5", { message: 5 }],
+    // An undefined message leaves the reason itself to convert; its function cannot be cloned.
+    undefinedMessage: ["converted", "undefined"],
+    symbol: ["", "undefined"],
+    symbolMessage: ["", "undefined"],
+    throwingMessage: ["", "undefined"],
+    throwingToString: ["", "undefined"],
+    function: ["from a function", "undefined"],
+  });
+});
+
+test("a ToolExecutionError's cause is a structured clone without any Error's stack", async ({
+  page,
+  browserName,
+}) => {
+  const outcome = await page.evaluate(async () => {
+    const manager = window.toolManager!;
+    const source = new ToolSource(window);
+    class CustomError extends Error {
+      override name = "CustomError";
+      detail = "dropped";
+    }
+    const withStack = (message: string): Error => {
+      const error = new TypeError(message);
+      if (!error.stack) {
+        throw new Error("The reason has no stack to remove");
+      }
+      return error;
+    };
+    const listWithMember = Object.assign([withStack("in an array")], {
+      member: withStack("in an array's member"),
+    });
+    const reasons: Record<string, unknown> = {
+      custom: new CustomError("custom"),
+      nested: new Error("outer", { cause: withStack("inner") }),
+      containers: {
+        list: listWithMember,
+        map: new Map([["key", withStack("in a map")]]),
+        set: new Set([withStack("in a set")]),
+        plain: { deep: withStack("in an object") },
+      },
+    };
+
+    await manager.registerTool({
+      name: "rejects",
+      execute: ({ reason }) => Promise.reject(reasons[String(reason)]),
+    });
+    const tool = source.tools[0]!;
+    const causeOf = async (reason: string): Promise<unknown> => {
+      const error: unknown = await tool
+        .execute({ reason })
+        .catch((rejection: unknown) => rejection);
+      if (!(error instanceof ToolExecutionError)) {
+        throw new Error(`${reason} did not reject with a ToolExecutionError`);
+      }
+      return error.cause;
+    };
+    const describe = (error: unknown): string => {
+      if (!(error instanceof Error)) {
+        return "not an Error";
+      }
+      return error.stack ? "has a stack" : `${error.name}: ${error.message}`;
+    };
+
+    const custom = await causeOf("custom");
+    const nested = await causeOf("nested");
+    // SAFETY: describe() checks each value that is read through this shape.
+    const containers = (await causeOf("containers")) as {
+      list: unknown[] & { member: unknown };
+      map: Map<string, unknown>;
+      set: Set<unknown>;
+      plain: { deep: unknown };
+    };
+    return {
+      custom: describe(custom),
+      // Structured cloning keeps an Error's name only when it is a standard one.
+      customIsPlainError: Object.getPrototypeOf(custom) === Error.prototype,
+      customDetail: Object.hasOwn(Object(custom), "detail"),
+      nested: describe(nested),
+      nestedCause: describe(nested instanceof Error ? nested.cause : undefined),
+      list: describe(containers.list[0]),
+      listMember: describe(containers.list.member),
+      map: describe(containers.map.get("key")),
+      set: describe(Array.from(containers.set)[0]),
+      plain: describe(containers.plain.deep),
+    };
+  });
+
+  expect(outcome).toEqual({
+    custom: "Error: custom",
+    customIsPlainError: true,
+    customDetail: false,
+    nested: "Error: outer",
+    // WebKit's structured clone drops an Error's cause.
+    nestedCause: browserName === "webkit" ? "not an Error" : "TypeError: inner",
+    list: "TypeError: in an array",
+    listMember: "TypeError: in an array's member",
+    map: "TypeError: in a map",
+    set: "TypeError: in a set",
+    plain: "TypeError: in an object",
+  });
+});
+
+test("a tool that rejects with another tool's ToolExecutionError passes it on as the cause", async ({
+  page,
+}) => {
+  const outcome = await page.evaluate(async () => {
+    const manager = window.toolManager!;
+    const source = new ToolSource(window);
+    let innerError: unknown;
+
+    await manager.registerTool({
+      name: "inner",
+      execute: () => Promise.reject(new DOMException("inner refused", "NotFoundError")),
+    });
+    await manager.registerTool({
+      name: "outer",
+      async execute() {
+        const inner = source.tools.find((tool) => tool.name === "inner")!;
+        try {
+          return await inner.execute({});
+        } catch (error) {
+          innerError = error;
+          throw error;
+        }
+      },
+    });
+
+    const outer = source.tools.find((tool) => tool.name === "outer")!;
+    const error: unknown = await outer.execute({}).catch((rejection: unknown) => rejection);
+    if (!(error instanceof ToolExecutionError)) {
+      throw new Error("The outer tool did not reject with a ToolExecutionError");
+    }
+    const cause: unknown = error.cause;
+    if (!(cause instanceof ToolExecutionError)) {
+      return "The cause is not a ToolExecutionError";
+    }
+    const original: unknown = cause.cause;
+    return {
+      // A tool cannot pose as the platform: its NotFoundError arrives wrapped.
+      name: error.name,
+      message: error.message,
+      causeIsCopy: cause !== innerError,
+      causeName: cause.name,
+      causeMessage: cause.message,
+      original: original instanceof DOMException && `${original.name}: ${original.message}`,
+    };
+  });
+
+  expect(outcome).toEqual({
+    name: "ToolExecutionError",
+    message: "inner refused",
+    causeIsCopy: true,
+    causeName: "ToolExecutionError",
+    causeMessage: "inner refused",
+    original: "NotFoundError: inner refused",
+  });
+});
+
+test("a ToolExecutionError whose message is no longer a string is still passed on", async ({
+  page,
+}) => {
+  const outcome = await page.evaluate(async () => {
+    const manager = window.toolManager!;
+    const source = new ToolSource(window);
+    await manager.registerTool({ name: "inner", execute: () => Promise.reject(new Error("no")) });
+    await manager.registerTool({
+      name: "outer",
+      async execute() {
+        const [inner] = source.tools;
+        const error: unknown = await inner!.execute({}).catch((reason: unknown) => reason);
+        // An own property hides the message that DOMException's getter returns.
+        Object.defineProperty(error, "message", { value: Symbol("hidden") });
+        throw error;
+      },
+    });
+
+    const outer = source.tools.find((tool) => tool.name === "outer")!;
+    const error: unknown = await outer.execute({}).catch((rejection: unknown) => rejection);
+    const cause: unknown = error instanceof ToolExecutionError ? error.cause : undefined;
+    return {
+      name: error instanceof Error && error.name,
+      message: error instanceof Error && error.message,
+      causeName: cause instanceof Error && cause.name,
+      causeMessage: cause instanceof Error && cause.message,
+    };
+  });
+
+  expect(outcome).toEqual({
+    name: "ToolExecutionError",
+    message: "",
+    causeName: "ToolExecutionError",
+    causeMessage: "",
+  });
 });
 
 test("cancels the caller immediately and sends a default AbortError to the callback", async ({
@@ -299,6 +709,46 @@ test("cancels the caller immediately and sends a default AbortError to the callb
   expect(outcome).toEqual(["caller reason", "AbortError"]);
 });
 
+test("a callback that rejects after cancellation does not have its reason read", async ({
+  page,
+}) => {
+  const outcome = await page.evaluate(async () => {
+    const manager = window.toolManager!;
+    const source = new ToolSource(window);
+    const { promise: started, resolve: entered } = Promise.withResolvers<void>();
+    let messageReads = 0;
+
+    await manager.registerTool({
+      name: "pending",
+      execute(_input, { signal }) {
+        entered();
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () =>
+            reject({
+              get message() {
+                messageReads++;
+                return "late rejection";
+              },
+            }),
+          );
+        });
+      },
+    });
+
+    const controller = new AbortController();
+    const result = source.tools[0]!.execute({}, { signal: controller.signal }).catch(
+      (error) => error,
+    );
+    await started;
+    controller.abort("caller reason");
+    const reason = await result;
+    await manager.registerTool({ name: "settled", execute: () => null });
+    return { reason, messageReads };
+  });
+
+  expect(outcome).toEqual({ reason: "caller reason", messageReads: 0 });
+});
+
 test("unregistration leaves an already-running invocation alive", async ({ page }) => {
   const outcome = await page.evaluate(async () => {
     const manager = window.toolManager!;
@@ -326,7 +776,7 @@ test("unregistration leaves an already-running invocation alive", async ({ page 
     return { names, aborted: callbackSignal.aborted, result: await pending };
   });
 
-  expect(outcome).toEqual({ names: ["other"], aborted: false, result: '"finished"' });
+  expect(outcome).toEqual({ names: ["other"], aborted: false, result: "finished" });
 });
 
 test("execute() returns an already-rejected promise for an already-aborted signal", async ({
@@ -495,7 +945,7 @@ test("an opaque-origin document can execute its own tools", async ({ page }) => 
     return { origin: tool!.origin, result: await tool!.execute() };
   });
 
-  expect(outcome).toEqual({ origin: "null", result: '"ran"' });
+  expect(outcome).toEqual({ origin: "null", result: "ran" });
 });
 
 test("execute() converts inputObject before it reads options", async ({ page }) => {
@@ -539,7 +989,7 @@ test("execute() copies the input before it checks the signal", async ({ page }) 
     return names;
   }, jsonTool);
 
-  expect(outcome).toEqual(["RangeError", "RangeError"]);
+  expect(outcome).toEqual(["RangeError", "DataCloneError"]);
 });
 
 test("unregistering before dispatch rejects without running the callback", async ({ page }) => {

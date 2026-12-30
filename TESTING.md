@@ -98,13 +98,12 @@ The polyfill's own limits and differences:
 - **Tool:** the `source` of a cross-origin `Tool` stays non-null after that window navigates, until
   it closes.
 - **Realms:** each realm loads its own polyfill, so the methods and getters of one realm's `Tool`,
-  `ToolManager` and `ToolSource` throw `TypeError` for an object of another realm. An object's own
-  methods work from any realm.
+  `ToolManager`, `ToolSource` and `ToolExecutionError` throw `TypeError` for an object of another
+  realm. An object's own methods work from any realm.
 - **Cloning:** `structuredClone()` and `postMessage()` copy a `Tool` or a `ToolManager` as a plain
   object, where the draft's interfaces throw `DataCloneError`.
-- **Results and errors:** as in the older draft `8364133`, `execute()` sends every tool's input as
-  JSON, resolves with a JSON string, and rejects with `OperationError` when the tool fails. The
-  types already declare `ToolExecutionError`, which is not defined at run time.
+- **ToolExecutionError:** the draft makes it serializable; here `structuredClone()` and
+  `postMessage()` turn one into a plain `DOMException`.
 - **Events:** the `isTrusted` of `change` is false, as for any event that script dispatches.
 - **Origins:** schemes that a browser trusts on its own are not recognized as potentially
   trustworthy.

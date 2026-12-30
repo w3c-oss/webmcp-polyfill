@@ -89,7 +89,7 @@ class ToolPolyfill implements WebMCP.Tool {
   // Default parameters preserve Web IDL's required-argument counts in function.length.
   // #documentTools is read first, so an invalid receiver fails before arguments are read. Web IDL
   // converts inputObject, then options, before the first step.
-  execute(inputObject: object = {}, options: WebMCP.ToolExecuteOptions = {}): Promise<string> {
+  execute(inputObject: object = {}, options: WebMCP.ToolExecuteOptions = {}): Promise<unknown> {
     return promiseOperation(() => {
       const documentTools = this.#documentTools;
       if (!isObject(inputObject)) {

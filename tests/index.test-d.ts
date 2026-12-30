@@ -89,10 +89,18 @@ if (window.toolManager) {
   // @ts-expect-error A ToolSource's tools are replaced, never changed in place.
   source.tools.push(tool);
 
-  const result: unknown = await tool.execute({}, { signal: new AbortController().signal });
-  const omitted: unknown = await tool.execute();
-  const explicitUndefined: unknown = await tool.execute(undefined);
-  void [result, omitted, explicitUndefined];
+  try {
+    const result: unknown = await tool.execute({}, { signal: new AbortController().signal });
+    const omitted: unknown = await tool.execute();
+    const explicitUndefined: unknown = await tool.execute(undefined);
+    void [result, omitted, explicitUndefined];
+  } catch (error) {
+    if (error instanceof ToolExecutionError) {
+      const cause: unknown = error.cause;
+      const name: string = error.name;
+      void [cause, name];
+    }
+  }
 
   // @ts-expect-error The draft accepts objects, not serialized JSON.
   tool.execute("{}");

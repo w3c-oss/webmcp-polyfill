@@ -145,10 +145,10 @@ test("a ToolSource lists the tools of its one window, and equal names stay separ
   }
 
   expect(listed).toEqual([
-    { name: "nested", owner: "nested", result: '"nested"' },
-    { name: "shared", owner: "left", result: '"left"' },
-    { name: "top", owner: "top", result: '"top"' },
-    { name: "shared", owner: "right", result: '"right"' },
+    { name: "nested", owner: "nested", result: "nested" },
+    { name: "shared", owner: "left", result: "left" },
+    { name: "top", owner: "top", result: "top" },
+    { name: "shared", owner: "right", result: "right" },
   ]);
 });
 
@@ -180,7 +180,7 @@ test("a cross-origin tool is listed only when its owner exposes it and the obser
     const remote = tools.find((tool) => tool.name === "public")!;
     return { ownerWindow: remote.source === frames[0], result: await remote.execute({}) };
   });
-  expect(execution).toEqual({ ownerWindow: true, result: '"public"' });
+  expect(execution).toEqual({ ownerWindow: true, result: "public" });
   // Reading a cross-origin window in a way that the browser blocks is reported to the console.
   expect(consoleErrors).toEqual([]);
 });
@@ -569,7 +569,7 @@ for (const [label, origin] of [
       sameSource: true,
       staleSource: origin === localOrigin,
       staleExecution: "InvalidStateError",
-      executions: "1",
+      executions: 1,
     });
   });
 }
@@ -842,11 +842,13 @@ test("a tool with natural language properties gets a JSON copy of another frame'
     const controller = new AbortController();
     const pending = echo.execute(input, { signal: controller.signal });
     input.nested.value = 9;
+    const result: unknown = await pending;
     return {
-      result: JSON.parse(await pending),
+      result,
+      callerRealm: Object.getPrototypeOf(result) === Object.prototype,
       callerAborted: controller.signal.aborted,
       // Web IDL's default input, and an explicit undefined, are an empty object.
-      omitted: [JSON.parse(await echo.execute()), JSON.parse(await echo.execute(undefined, {}))],
+      omitted: [await echo.execute(), await echo.execute(undefined, {})],
     };
   });
 
@@ -858,12 +860,192 @@ test("a tool with natural language properties gets a JSON copy of another frame'
       signal: true,
       unbound: true,
     },
+    callerRealm: true,
     callerAborted: false,
     omitted: [empty, empty],
   });
   expect(
     await callbackSignals.evaluate((signals) => signals.map((signal) => signal.aborted)),
   ).toEqual([false, false, false]);
+});
+
+test("a tool without natural language properties exchanges structured clones with another frame", async ({
+  page,
+}) => {
+  const owner = await addFrame(page.mainFrame(), "owner", { origin: remoteOrigin });
+  await owner.evaluate(async (origin) => {
+    await window.toolManager!.registerTool({
+      name: "clone",
+      execute(input: { map?: Map<string, Date>; self?: unknown }) {
+        const result: Record<string, unknown> = {
+          received: {
+            when: input.map?.get("when")?.getTime(),
+            cyclic: input.self === input,
+            members: Object.keys(input),
+          },
+          map: new Map([["when", new Date(7)]]),
+        };
+        result.self = result;
+        return result;
+      },
+      exposedToOrigins: [origin],
+    });
+  }, localOrigin);
+  const toolSource = await trackTools(page.mainFrame(), "frames[0]", [remoteOrigin]);
+  const tool = await listedTool(toolSource, "clone");
+
+  const outcome = await tool.evaluate(async (clone) => {
+    const input: Record<string, unknown> = { map: new Map([["when", new Date(5)]]) };
+    input.self = input;
+    const result = await clone.execute(input);
+    const omitted = await clone.execute();
+    return {
+      received: result.received,
+      when: result.map.get("when").getTime(),
+      cyclic: result.self === result,
+      omitted: omitted.received.members,
+      // Tool.execute() clones the input before it looks for the tool.
+      uncloneable: await outcomeOf(() => clone.execute({ callback() {} })),
+    };
+  });
+
+  expect(outcome).toEqual({
+    received: { when: 5, cyclic: true, members: ["map", "self"] },
+    when: 7,
+    cyclic: true,
+    omitted: [],
+    uncloneable: "DataCloneError",
+  });
+});
+
+test("a value that another frame cannot deserialize rejects with DataCloneError", async ({
+  page,
+}) => {
+  // A WebAssembly.Module can only be sent within an agent cluster, and a cross-site frame is
+  // in another one.
+  const owner = await addFrame(page.mainFrame(), "owner", { origin: remoteOrigin });
+  await owner.evaluate(async (origin) => {
+    document.body.dataset.executions = "0";
+    const emptyModule = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    await window.toolManager!.registerTool({
+      name: "module",
+      execute(input: { returnModule?: boolean; throwModule?: boolean }) {
+        document.body.dataset.executions = String(Number(document.body.dataset.executions) + 1);
+        if (input.throwModule) {
+          throw Object.assign(new WebAssembly.Module(emptyModule), { message: "module thrown" });
+        }
+        return input.returnModule ? new WebAssembly.Module(emptyModule) : "plain";
+      },
+      exposedToOrigins: [origin],
+    });
+  }, localOrigin);
+  const toolSource = await trackTools(page.mainFrame(), "frames[0]", [remoteOrigin]);
+  const tool = await listedTool(toolSource, "module");
+
+  const outcome = await tool.evaluate(async (moduleTool) => {
+    const emptyModule = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const settle = (execution: Promise<unknown>): Promise<unknown> =>
+      execution.then(
+        (result) => result,
+        (error: DOMException) =>
+          `${error.name}: ${error.message}${error.cause === undefined ? "" : " with a cause"}`,
+      );
+    return {
+      input: await settle(moduleTool.execute({ module: new WebAssembly.Module(emptyModule) })),
+      result: await settle(moduleTool.execute({ returnModule: true })),
+      // The caller gets a rejection's message even when it cannot deserialize the reason.
+      rejection: await settle(moduleTool.execute({ throwModule: true })),
+      plain: await settle(moduleTool.execute({})),
+    };
+  });
+
+  expect(outcome).toEqual({
+    input: "DataCloneError: The tool's input or result could not be cloned.",
+    result: "DataCloneError: The tool's input or result could not be cloned.",
+    rejection: "ToolExecutionError: module thrown",
+    plain: "plain",
+  });
+  // The input that did not deserialize never reached the callback.
+  await expect(owner.locator("body")).toHaveAttribute("data-executions", "3");
+});
+
+test("another frame's tool rejection is a ToolExecutionError of the caller's realm", async ({
+  page,
+  browserName,
+}) => {
+  const owner = await addFrame(page.mainFrame(), "owner", { origin: remoteOrigin });
+  await owner.evaluate(async (origin) => {
+    await window.toolManager!.registerTool({
+      name: "failing",
+      execute({ kind }: { kind?: string }) {
+        if (kind === "error") {
+          throw new RangeError("too big", { cause: new Error("inner") });
+        }
+        if (kind === "object") {
+          return Promise.reject({ message: "plain object", detail: new Map([["code", 7]]) });
+        }
+        if (kind === "uncloneable") {
+          throw { message: "not cloneable", callback() {} };
+        }
+        if (kind === "string") {
+          throw "a string";
+        }
+        return () => "a function cannot be cloned";
+      },
+      exposedToOrigins: [origin],
+    });
+  }, localOrigin);
+  const toolSource = await trackTools(page.mainFrame(), "frames[0]", [remoteOrigin]);
+  const tool = await listedTool(toolSource, "failing");
+
+  const outcome = await tool.evaluate(async (failing) => {
+    const fail = (kind: string): Promise<DOMException> =>
+      failing.execute({ kind }).then(
+        () => {
+          throw new Error(`The tool did not reject for ${kind}`);
+        },
+        (error) => error,
+      );
+    const describe = (error: DOMException): string =>
+      `${error instanceof ToolExecutionError ? "caller's " : ""}${error.name}: ${error.message}`;
+
+    const withError = await fail("error");
+    const cause = withError.cause;
+    const innerCause = cause instanceof Error && cause.cause;
+    const withObject = await fail("object");
+    const detail: unknown = Reflect.get(Object(withObject.cause), "detail");
+    const uncloneable = await fail("uncloneable");
+    const withString = await fail("string");
+    const unserializable = await fail("result");
+    return {
+      error: describe(withError),
+      domException: withError instanceof DOMException,
+      cause: cause instanceof RangeError && cause.message,
+      innerCause: innerCause instanceof Error && innerCause.message,
+      // The owner's script URLs stay in its frame.
+      hasStack: [cause, innerCause].some((error) => error instanceof Error && Boolean(error.stack)),
+      object: describe(withObject),
+      detail: detail instanceof Map && Array.from(detail),
+      uncloneable: [describe(uncloneable), uncloneable.cause],
+      string: [describe(withString), withString.cause],
+      // A result that cannot be copied is not the tool's rejection, and has a fixed message.
+      unserializable: describe(unserializable),
+    };
+  });
+
+  expect(outcome).toEqual({
+    error: "caller's ToolExecutionError: too big",
+    domException: true,
+    cause: "too big",
+    // WebKit's structured clone drops an Error's cause.
+    innerCause: browserName === "webkit" ? false : "inner",
+    hasStack: false,
+    object: "caller's ToolExecutionError: plain object",
+    detail: [["code", 7]],
+    uncloneable: ["caller's ToolExecutionError: not cloneable", undefined],
+    string: ["caller's ToolExecutionError: a string", "a string"],
+    unserializable: "OperationError: Tool execution failed.",
+  });
 });
 
 test("cancelling a call to another frame rejects with the caller's reason and ignores a late result", async ({
@@ -991,7 +1173,7 @@ test("same-document navigation preserves a call to another frame and its callbac
   await owner.goto(`${owner.url()}#owner`);
   await owner.evaluate(() => document.dispatchEvent(new Event("finish")));
 
-  expect(await execution.evaluate(async ({ result }) => result)).toEqual('{"aborted":false}');
+  expect(await execution.evaluate(async ({ result }) => result)).toEqual({ aborted: false });
   expect(await toolNames(toolSource)).toEqual(["pending"]);
 });
 
@@ -1165,7 +1347,7 @@ test("a caller that is busy after execute() still gets the result", async ({ pag
     return settled;
   });
 
-  expect(results).toEqual(Array(6).fill('"patient"'));
+  expect(results).toEqual(Array(6).fill("patient"));
 });
 
 test("executing in a frame that no longer runs the polyfill rejects with InvalidStateError", async ({
@@ -1197,7 +1379,7 @@ test("a call is not sent to a document of another origin that took the tool's wi
   await owner.evaluate(actAsPeer, {
     holes: 0,
     lists: [],
-    executionReplies: [{ kind: "result", value: '"taken"' }],
+    executionReplies: [{ kind: "result", value: { clone: "taken" } }],
   });
 
   expect(await tool.evaluate((stale) => outcomeOf(() => stale.execute({})))).toBe(
@@ -1327,7 +1509,7 @@ test("raw messages cannot list or execute a tool that is not exposed to their or
           kind: "execute",
           documentId: full.documentId,
           toolId: tool.id,
-          input: "{}",
+          input: { clone: {} },
         },
       }),
     );
@@ -1335,7 +1517,7 @@ test("raw messages cannot list or execute a tool that is not exposed to their or
 
   expect(replies).toEqual([
     { kind: "error", name: "NotFoundError" },
-    { kind: "result", value: '"public"' },
+    { kind: "result", value: { clone: "public" } },
   ]);
   await expect(page.locator("body")).toHaveAttribute("data-executions", "public");
 });
@@ -1356,15 +1538,16 @@ test("malformed execution requests are answered with an error and run nothing", 
   const raw = await addFrame(page.mainFrame(), "raw", { path: "/" });
   const { documentId, tools } = await requestTools(raw);
   const toolId = tools[0]!.id;
-  const execute = { kind: "execute", documentId, toolId, input: "{}" };
+  const execute = { kind: "execute", documentId, toolId, input: { clone: {} } };
   const replies = [];
   for (const [label, message] of [
     ["unknown kind", { kind: "unknown" }],
     ["no tool id", { ...execute, toolId: undefined }],
     ["another document's id", { ...execute, documentId: "another-document" }],
     ["no input", { ...execute, input: undefined }],
-    ["primitive input", { ...execute, input: "1" }],
-    ["malformed input", { ...execute, input: "{" }],
+    ["primitive input", { ...execute, input: { clone: 1 } }],
+    // The tool has no natural language properties, so it takes a structured clone.
+    ["JSON input", { ...execute, input: { json: "{}" } }],
   ] as const) {
     replies.push([label, await raw.evaluate(sendRawRequest, { origin: localOrigin, message })]);
   }
@@ -1375,7 +1558,7 @@ test("malformed execution requests are answered with an error and run nothing", 
     ["another document's id", { kind: "error", name: "InvalidStateError" }],
     ["no input", { kind: "error", name: "OperationError" }],
     ["primitive input", { kind: "error", name: "OperationError" }],
-    ["malformed input", { kind: "error", name: "OperationError" }],
+    ["JSON input", { kind: "error", name: "OperationError" }],
   ]);
   await expect(page.locator("body")).toHaveAttribute("data-executions", "0");
 });
@@ -1393,7 +1576,7 @@ test("a port takes one request", async ({ page }) => {
   });
   const raw = await addFrame(page.mainFrame(), "raw", { path: "/" });
   const { documentId, tools } = await requestTools(raw);
-  const execute = { kind: "execute", documentId, toolId: tools[0]!.id, input: "{}" };
+  const execute = { kind: "execute", documentId, toolId: tools[0]!.id, input: { clone: {} } };
 
   // Resolves with the first reply, which would be a tool list if the port went on to track.
   const reply = await raw.evaluate(
@@ -1474,14 +1657,16 @@ test("a window's malformed tool lists are discarded and reported", async ({
   ];
   const executionReplies = [
     { kind: "result", value: 42 },
-    { kind: "result", value: "{" },
+    { kind: "result", value: { json: "{" } },
+    // A tool with natural language properties resolves with JSON.
+    { kind: "result", value: { clone: "cloned" } },
   ];
   // The last, valid list supplies a Tool whose executions get malformed results.
   await hostile.evaluate(actAsPeer, {
     // Visiting this many entries would block the page. WebKit's structured clone visits them all
     // itself, so it gets fewer.
     holes: browserName === "webkit" ? 2 ** 20 : 2 ** 32 - 1,
-    lists: [...malformed, list([tool])],
+    lists: [...malformed, withProperties({})],
     executionReplies,
   });
   const warnings = collectConsole(page, "warning");
@@ -1495,7 +1680,7 @@ test("a window's malformed tool lists are discarded and reported", async ({
     );
   }
 
-  expect(executions).toEqual(["OperationError", "OperationError"]);
+  expect(executions).toEqual(["OperationError", "OperationError", "OperationError"]);
   expect(warnings).toEqual(
     Array.from({ length: malformed.length + 1 }, () =>
       expect.stringContaining("WebMCP: could not read tools from a window."),
@@ -1524,11 +1709,7 @@ test("a Tool executes for the document whose ToolSource listed it", async ({ pag
     };
   });
 
-  expect(outcome).toEqual({
-    result: '"top"',
-    rejection: "InvalidStateError",
-    own: '"own"',
-  });
+  expect(outcome).toEqual({ result: "top", rejection: "InvalidStateError", own: "own" });
 });
 
 test("Tool.prototype.execute rejects a Tool from another realm", async ({ page }) => {

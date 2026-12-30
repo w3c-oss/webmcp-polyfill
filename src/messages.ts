@@ -16,7 +16,7 @@
 //                    owner:     tools     now, and whenever the list changes
 //                    requester: applied   one for each list, in order
 //   port, execution  requester: execute
-//                    owner:     result
+//                    owner:     result, or rejected and then reason
 //   port, to end it  requester: cancel
 //                    owner:     error     it was unloaded, or the request failed
 
@@ -75,18 +75,43 @@ export function readAnnotations(value: unknown): ToolAnnotationHints | undefined
   };
 }
 
+/**
+ * The draft's serialized tool value: a tool's input or result on its way between two documents.
+ * JSON for a tool with natural language properties; otherwise a structured clone, which a
+ * MessagePort serializes again when the documents are in different windows.
+ */
+export type ToolValue = { json: string } | { clone: unknown };
+
+/** The draft's tool rejection: what the caller learns when a tool's callback rejects. */
+export interface ToolRejection {
+  message: string;
+  // Null when the value the tool rejected with could not be cloned.
+  reason: ClonedReason | null;
+}
+
+/**
+ * A structured clone of the value a tool rejected with. Structured cloning turns the polyfill's
+ * ToolExecutionError into a plain DOMException, so one is sent as its parts and created again.
+ */
+export type ClonedReason = { value: unknown } | { toolExecutionError: ToolRejection };
+
+export type ExecutionOutcome = { result: ToolValue } | { rejection: ToolRejection };
+
 /** Sent on a port by the document that opened it. */
 type PortRequest =
   | { kind: "observe" }
   // The document has applied the oldest list that it had not, and its change listeners have run.
   | { kind: "applied" }
-  | { kind: "execute"; documentId: string; toolId: string; input: string }
+  | { kind: "execute"; documentId: string; toolId: string; input: ToolValue }
   | { kind: "cancel" };
 
 /** Sent on a port by the document that accepted it. */
 type PortReply =
   | { kind: "tools"; documentId: string; tools: ToolMetadata[] }
-  | { kind: "result"; value: string }
+  | { kind: "result"; value: ToolValue }
+  // Followed by "reason", apart so that one that does not deserialize does not cost the message.
+  | { kind: "rejected"; message: string }
+  | { kind: "reason"; reason: ClonedReason | null }
   // The document is done with the exchange: it was unloaded, or the execution failed.
   | { kind: "error"; name: ExecutionFailure };
 
@@ -102,8 +127,9 @@ export function readRequest(value: unknown): PortRequest | undefined {
     case "cancel":
       return { kind: message.kind };
     case "execute": {
-      const { documentId, toolId, input } = message;
-      return typeof documentId === "string" && typeof toolId === "string" && isJSON(input)
+      const { documentId, toolId } = message;
+      const input = readToolValue(message.input);
+      return typeof documentId === "string" && typeof toolId === "string" && input
         ? { kind: "execute", documentId, toolId, input }
         : undefined;
     }
@@ -127,8 +153,16 @@ export function readReply(value: unknown): PortReply | undefined {
         console.warn("WebMCP: could not read tools from a window.", error);
         return undefined;
       }
-    case "result":
-      return isJSON(message.value) ? { kind: "result", value: message.value } : undefined;
+    case "result": {
+      const result = readToolValue(message.value);
+      return result && { kind: "result", value: result };
+    }
+    case "rejected":
+      return typeof message.message === "string"
+        ? { kind: "rejected", message: message.message }
+        : undefined;
+    case "reason":
+      return { kind: "reason", reason: readReason(message.reason) };
     case "error":
       return {
         kind: "error",
@@ -161,13 +195,14 @@ export function readWindowMessage(
   return { kind: extra === undefined ? kind : undefined, id };
 }
 
-// The first three names are the draft's tool execution errors:
-// https://webmachinelearning.github.io/webmcp/#tool-execution-error
+// The names of the draft's tool execution errors, except "ToolExecutionError", which carries the
+// tool's own rejection: https://webmachinelearning.github.io/webmcp/#tool-execution-error
 // InvalidStateError comes from other Tool.execute() steps. Protocol failures without a draft
 // counterpart, such as a malformed reply, are reported as OperationError.
 // The messages are Chromium's: https://crrev.com/c/8546218
 const executionFailures = {
   NotFoundError: "The requested tool was not found or is not accessible.",
+  DataCloneError: "The tool's input or result could not be cloned.",
   OperationError: "Tool execution failed.",
   AbortError: "Tool execution aborted.",
   InvalidStateError: "Target frame is not accessible.",
@@ -239,8 +274,15 @@ function readHintStrings(value: unknown): object | undefined {
   return hints;
 }
 
-function isJSON(value: unknown): value is string {
-  return typeof value === "string" && parseJSON(value) !== undefined;
+function readToolValue(value: unknown): ToolValue | undefined {
+  const holder = record(value);
+  if (!holder) {
+    return undefined;
+  }
+  if (typeof holder.json === "string") {
+    return parseJSON(holder.json) === undefined ? undefined : { json: holder.json };
+  }
+  return "clone" in holder ? { clone: holder.clone } : undefined;
 }
 
 // Returns undefined, which JSON cannot represent, for text that is not JSON.
@@ -250,6 +292,33 @@ function parseJSON(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+// A malformed reason is treated as one that could not be cloned.
+function readReason(value: unknown): ClonedReason | null {
+  try {
+    return readClonedReason(value);
+  } catch {
+    // Structured clones can be cyclic, so a nested reason can overflow the stack.
+    return null;
+  }
+}
+
+function readClonedReason(value: unknown): ClonedReason | null {
+  const holder = record(value);
+  if (!holder) {
+    return null;
+  }
+  if ("value" in holder) {
+    return { value: holder.value };
+  }
+  const nested = record(holder.toolExecutionError);
+  if (!nested || typeof nested.message !== "string") {
+    return null;
+  }
+  return {
+    toolExecutionError: { message: nested.message, reason: readClonedReason(nested.reason) },
+  };
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {

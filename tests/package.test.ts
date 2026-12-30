@@ -51,6 +51,8 @@ try {
     "dist/messages.d.ts",
     "dist/messages.js",
     "dist/polyfill.js",
+    "dist/tool-execution-error.d.ts",
+    "dist/tool-execution-error.js",
     "dist/tool-manager.d.ts",
     "dist/tool-manager.js",
     "dist/tool-source.d.ts",
@@ -121,11 +123,18 @@ try {
       tool.name = 'renamed';
       // @ts-expect-error The draft accepts objects, not serialized JSON.
       void tool.execute('{}');
-      const omitted: unknown = await tool.execute();
-      const result: unknown = await tool.execute({ count: 1 }, {
-        signal: new AbortController().signal,
-      });
-      return [result, omitted];
+      try {
+        const omitted: unknown = await tool.execute();
+        const result: unknown = await tool.execute({ count: 1 }, {
+          signal: new AbortController().signal,
+        });
+        return [result, omitted];
+      } catch (error) {
+        if (error instanceof ToolExecutionError) {
+          return [error.cause];
+        }
+        throw error;
+      }
     }
   `,
   );

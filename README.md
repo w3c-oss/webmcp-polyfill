@@ -60,13 +60,19 @@ if (!pageTitleTool) {
 }
 
 const result = await pageTitleTool.execute();
-console.log(result);
+console.log(result.title);
 
 // Remove the tool when it is no longer needed.
 registration.abort();
 ```
 
 If you'd rather install it yourself, call `installWebMCP()` from `@w3c/webmcp-polyfill`. Neither entry point does anything in a browser that already has `window.toolManager` or `ToolSource`.
+
+### Results and errors
+
+For a tool with `naturalLanguageProperties`, `Tool.execute()` copies the input and the result as JSON and resolves with the parsed result, or with `null` if the callback returns nothing. For any other tool they are [structured clones](https://developer.mozilla.org/docs/Web/API/Web_Workers_API/Structured_clone_algorithm), so they can hold values such as a `Map` or a `Date`. The input must be an object and defaults to an empty one. Nothing checks it against `inputSchema` at run time, so callbacks must.
+
+When the callback throws or rejects, `execute()` rejects with a `ToolExecutionError`: a `DOMException` with the message of what the tool threw and, if it can be cloned, a structured clone of it as `cause`, without stack traces. Aborting the `signal` passed to `execute()` rejects with the signal's reason. A tool that is no longer registered rejects with `NotFoundError`. One whose document is gone rejects with `InvalidStateError`, or with `AbortError` if it goes during the call.
 
 ### Script tag
 
@@ -103,10 +109,6 @@ A same-origin document's tools are always listed. A cross-origin document's tool
 ## Implementation status
 
 Declarative forms are not implemented. Nothing connects the polyfill to a browser's agent, so nothing acts on `waitForToolsUntil()`, `composedUnderAncestorOrigins` or the annotation hints. As in Chromium, `registerTool()` requires `"type": "object"` in `inputSchema`. [TESTING.md](https://github.com/w3c-oss/webmcp-polyfill/blob/main/TESTING.md) lists the other differences from the draft. Until [webmcp-types#22](https://github.com/webmachinelearning/webmcp-types/pull/22) is released, the types come from a pinned commit of it.
-
-`Tool.execute()` accepts an object and returns a JSON-serialized result. Omitted or `undefined` input defaults to a fresh empty object. Callbacks must validate their inputs; schema inference provides TypeScript checks only.
-
-A failed execution rejects with a `DOMException`, such as `NotFoundError` or `OperationError`, never with the callback's own error.
 
 Breaking API changes ship with notes: in minor releases while the version is 0.x, in majors after 1.0.
 

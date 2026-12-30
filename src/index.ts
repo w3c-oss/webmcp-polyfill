@@ -5,6 +5,7 @@
 
 import type { WebMCP } from "webmcp-types";
 import { DocumentTools } from "./document-tools.js";
+import { toolExecutionErrorConstructor } from "./tool-execution-error.js";
 import { toolManagerConstructor } from "./tool-manager.js";
 import { toolSourceConstructor } from "./tool-source.js";
 import { toolConstructor } from "./tool.js";
@@ -41,6 +42,7 @@ export function installWebMCP(): void {
 
   const interfaceObjects = {
     Tool: toolConstructor,
+    ToolExecutionError: toolExecutionErrorConstructor,
     ToolManager: toolManagerConstructor,
     ToolSource: toolSourceConstructor,
   };
