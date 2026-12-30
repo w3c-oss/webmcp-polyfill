@@ -1,8 +1,15 @@
 import "../dist/auto.js";
 
-if (document.modelContext && window.toolManager) {
-  const context: WebMCP.ModelContext = document.modelContext;
+if (window.toolManager) {
   const manager: WebMCP.ToolManager = window.toolManager;
+  const source: WebMCP.ToolSource = new ToolSource(window, {
+    fromOrigins: ["https://tools.example"],
+    signal: new AbortController().signal,
+  });
+  source.onchange = (event) => void event.type;
+  // @ts-expect-error The source window is required.
+  new ToolSource();
+
   await manager.registerTool({
     name: "greet",
     naturalLanguageProperties: {
@@ -68,27 +75,25 @@ if (document.modelContext && window.toolManager) {
   // @ts-expect-error The promise argument is required.
   manager.waitForToolsUntil();
 
-  const [tool] = await context.getTools();
+  const tools: readonly WebMCP.Tool[] = source.tools;
+  const [tool] = tools;
   if (!tool) {
-    throw new Error("The registered tool was not discovered");
+    throw new Error("The registered tool was not listed");
   }
   const effect: WebMCP.ToolEffect | undefined = tool.annotations?.effectHint;
-  void effect;
-  const source: WindowProxy | null = tool.source;
+  const sourceWindow: WindowProxy | null = tool.source;
   const outputSchema: object | null = tool.outputSchema;
-  void source;
-  void outputSchema;
+  void [effect, sourceWindow, outputSchema];
   // @ts-expect-error Tool attributes are read-only.
   tool.name = "renamed";
-  const result: string = await tool.execute({}, { signal: new AbortController().signal });
-  void result;
-  const omitted: string = await tool.execute();
-  const explicitUndefined: string = await tool.execute(undefined, {
-    signal: new AbortController().signal,
-  });
-  void omitted;
-  void explicitUndefined;
+  // @ts-expect-error A ToolSource's tools are replaced, never changed in place.
+  source.tools.push(tool);
 
-  // @ts-expect-error The current draft accepts objects, not serialized JSON.
+  const result: unknown = await tool.execute({}, { signal: new AbortController().signal });
+  const omitted: unknown = await tool.execute();
+  const explicitUndefined: unknown = await tool.execute(undefined);
+  void [result, omitted, explicitUndefined];
+
+  // @ts-expect-error The draft accepts objects, not serialized JSON.
   tool.execute("{}");
 }

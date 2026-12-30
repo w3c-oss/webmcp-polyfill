@@ -50,11 +50,11 @@ try {
     "dist/index.js",
     "dist/messages.d.ts",
     "dist/messages.js",
-    "dist/model-context.d.ts",
-    "dist/model-context.js",
     "dist/polyfill.js",
     "dist/tool-manager.d.ts",
     "dist/tool-manager.js",
+    "dist/tool-source.d.ts",
+    "dist/tool-source.js",
     "dist/tool.d.ts",
     "dist/tool.js",
     "dist/webidl.d.ts",
@@ -109,23 +109,23 @@ try {
       },
     });
 
-    async function invoke(context: WebMCP.ModelContext) {
-      const [tool] = await context.getTools();
+    async function invoke() {
+      const source: WebMCP.ToolSource = new ToolSource(window);
+      const [tool] = source.tools;
       if (!tool) {
-        throw new Error('The registered tool was not discovered');
+        throw new Error('The registered tool was not listed');
       }
-      const source: WindowProxy | null = tool.source;
+      const sourceWindow: WindowProxy | null = tool.source;
       const inputSchema: object | null = tool.inputSchema;
       // @ts-expect-error Tool attributes are read-only.
       tool.name = 'renamed';
-      const omitted: string = await tool.execute();
-      const explicitUndefined: string = await tool.execute(undefined, {
+      // @ts-expect-error The draft accepts objects, not serialized JSON.
+      void tool.execute('{}');
+      const omitted: unknown = await tool.execute();
+      const result: unknown = await tool.execute({ count: 1 }, {
         signal: new AbortController().signal,
       });
-      const result: string = await tool.execute({ count: 1 });
-      // @ts-expect-error The current draft accepts objects, not serialized JSON.
-      await tool.execute('{}');
-      return [result, omitted, explicitUndefined];
+      return [result, omitted];
     }
   `,
   );

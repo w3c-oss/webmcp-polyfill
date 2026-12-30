@@ -58,7 +58,7 @@ export class PageTitleTool {
 
 Aborting the signal unregisters the tool. [`DestroyRef`](https://angular.dev/api/core/DestroyRef) does that when the component is destroyed, for example when the user navigates to another route.
 
-`window.toolManager` is undefined outside secure contexts, so serve the app over HTTPS or from localhost. It is also undefined in a browser whose native implementation registers tools on `document.modelContext`.
+`window.toolManager` is undefined outside secure contexts, so serve the app over HTTPS or from localhost.
 
 Tool names are unique per document: `registerTool()` rejects if the name is already registered. Use this pattern in components that are on screen at most once at a time, or register from a root service instead.
 
@@ -66,4 +66,4 @@ Tool names are unique per document: `registerTool()` rejects if the name is alre
 
 Angular 22 ships its own [WebMCP support](https://angular.dev/ai/webmcp). It is experimental, so it can change outside major versions.
 
-`provideExperimentalWebMcpTools()` and `declareExperimentalWebMcpTool()` from `@angular/core` call `document.modelContext.registerTool()`, which the draft has since moved to `window.toolManager`. This polyfill follows the draft, so with it they register nothing, without an error, until Angular follows too. Until then, register with `window.toolManager` directly, as on this page. The [Angular docs](https://angular.dev/ai/webmcp) cover both, and a Signal Forms integration.
+Its `provideExperimentalWebMcpTools()` and `declareExperimentalWebMcpTool()` still use `document.modelContext`, which the draft has removed, so they do not register with this polyfill. Use `window.toolManager` as shown above.

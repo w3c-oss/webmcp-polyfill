@@ -4,8 +4,8 @@
  */
 
 // Web IDL's JavaScript binding, for interfaces that script implements: argument conversion,
-// promise handling, interface objects and event handler attributes. All of it is generic except
-// readOriginSequence(), whose error messages name the origin lists that WebMCP's operations take.
+// promise handling, abort steps, interface objects and event handler attributes. Also the platform
+// objects and Window reads that a page's later changes must not affect.
 
 // Captured for code that runs after load: author changes to Promise and Object must not reach
 // Web IDL promise conversion or reactions. defineInterface() runs at module load, so it uses
@@ -14,8 +14,38 @@ const NativePromise = Promise;
 const promiseThen = Promise.prototype.then;
 const defineProperty = Object.defineProperty;
 
+// Detached windows may stop exposing these bindings.
+export const NativeDOMException = globalThis.DOMException;
+
+// Web IDL defines the attributes of a [Global] interface on the object itself. `origin` is
+// [Replaceable]: a page's global variable of that name takes its place.
+const getClosed = Object.getOwnPropertyDescriptor(globalThis, "closed")?.get;
+const getOrigin = Object.getOwnPropertyDescriptor(globalThis, "origin")?.get;
+
 export function isObject(value: unknown): value is object {
   return (typeof value === "object" && value !== null) || typeof value === "function";
+}
+
+// A cross-origin window allows `closed`, whose getter checks that its receiver is a Window.
+export function isWindow(value: unknown): value is Window {
+  // Web IDL reads a null or undefined receiver as the realm's global object.
+  if (!getClosed || value == null) {
+    return false;
+  }
+  try {
+    Reflect.apply(getClosed, value, []);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The serialized origin of a window of this realm. If the page replaced `origin` before this
+ * script loaded, only its URL tells, which has no origin for a document such as about:srcdoc.
+ */
+export function originOf(view: Window): string {
+  return getOrigin ? Reflect.apply(getOrigin, view, []) : view.location.origin;
 }
 
 // https://webidl.spec.whatwg.org/#es-dictionary
@@ -69,9 +99,40 @@ export function readAbortSignal(value: unknown): AbortSignal | undefined {
   if (value === undefined) {
     return undefined;
   }
-  // SAFETY: any() validates the native brand across realms before we use the signal.
-  // Composition also survives stopImmediatePropagation() on the original signal.
-  return AbortSignal.any([value as AbortSignal]);
+  // SAFETY: any() throws for a value that is not an AbortSignal of some realm.
+  const signal = value as AbortSignal;
+  AbortSignal.any([signal]);
+  return signal;
+}
+
+/**
+ * Runs `steps` with the abort reason when `signal` is aborted, before the author's later `abort`
+ * listeners, and before the earlier ones where a capturing listener goes first. Chromium calls a
+ * signal's listeners in the order they were added. Returns the steps that remove `steps` again.
+ *
+ * @see https://dom.spec.whatwg.org/#abortsignal-add
+ */
+export function addAbortSteps(
+  signal: AbortSignal | undefined,
+  steps: (reason: unknown) => void,
+): () => void {
+  if (!signal || signal.aborted) {
+    return () => {};
+  }
+  const listening = new AbortController();
+  const run = (): void => {
+    // A page can dispatch an event of its own with this name.
+    if (!signal.aborted) {
+      return;
+    }
+    listening.abort();
+    steps(signal.reason);
+  };
+  // The dependent signal is aborted next, even if an earlier listener on `signal` stops the event.
+  for (const target of [signal, AbortSignal.any([signal])]) {
+    target.addEventListener("abort", run, { capture: true, signal: listening.signal });
+  }
+  return () => listening.abort();
 }
 
 // https://webidl.spec.whatwg.org/#js-promise
@@ -147,29 +208,46 @@ async function rejectWith(reason: unknown): Promise<never> {
  *
  * Every own string-keyed property of `prototype` is a member.
  *
- * @param parent The interface object of the inherited interface, if there is one.
  * @see https://webidl.spec.whatwg.org/#es-interfaces
  */
-export function defineInterface(name: string, prototype: object, parent?: object): () => never {
+export function defineInterface(name: string, prototype: object): () => never {
   const interfaceObject = function (): never {
     throw new TypeError("Illegal constructor");
   };
+  Object.defineProperty(interfaceObject, "prototype", { value: prototype, writable: false });
+  Object.defineProperty(prototype, "constructor", {
+    value: interfaceObject,
+    configurable: true,
+    writable: true,
+  });
+  nameInterface(name, interfaceObject, prototype);
+  return interfaceObject;
+}
+
+/**
+ * Makes a class the interface object of an interface with a constructor, and returns it. The
+ * class already has the prototype chain and the `new` requirement that Web IDL asks for.
+ *
+ * Every own string-keyed property of its prototype is a member.
+ *
+ * @see https://webidl.spec.whatwg.org/#es-interfaces
+ */
+export function defineConstructibleInterface<
+  Constructor extends abstract new (...args: never) => object,
+>(name: string, constructor: Constructor): Constructor {
+  nameInterface(name, constructor, constructor.prototype);
+  return constructor;
+}
+
+function nameInterface(name: string, interfaceObject: object, prototype: object): void {
   // Preserve the public name through minification.
   Object.defineProperty(interfaceObject, "name", { value: name });
-  Object.defineProperty(interfaceObject, "prototype", { value: prototype, writable: false });
-  if (parent) {
-    Object.setPrototypeOf(interfaceObject, parent);
-  }
-  Object.defineProperties(prototype, {
-    constructor: { value: interfaceObject, configurable: true, writable: true },
-    [Symbol.toStringTag]: { value: name, configurable: true },
-  });
+  Object.defineProperty(prototype, Symbol.toStringTag, { value: name, configurable: true });
   for (const member of Object.getOwnPropertyNames(prototype)) {
     if (member !== "constructor") {
       Object.defineProperty(prototype, member, { enumerable: true });
     }
   }
-  return interfaceObject;
 }
 
 /**
