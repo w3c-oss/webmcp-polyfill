@@ -4,19 +4,18 @@
  */
 
 import type { WebMCP } from "webmcp-types";
-import { ToolActivatedEvent, ToolCancelEvent } from "./events.js";
 import {
   FrameBridge,
   activeWindow,
   executionError,
-  readAncestorToolsPolicy,
-  readToolsPolicy,
   type ExecutionFailure,
   type ToolMetadata,
 } from "./frames.js";
+import type { ToolAnnotationHints } from "./messages.js";
 import { ModelContextPolyfill } from "./model-context.js";
+import { ToolManagerPolyfill } from "./tool-manager.js";
 import { activeSource, createTool, type ToolState } from "./tool.js";
-import { isObject, reactToPromise } from "./webidl.js";
+import { isObject, markAsHandled } from "./webidl.js";
 
 // Detached windows may stop exposing these bindings.
 const NativeDOMException = globalThis.DOMException;
@@ -24,12 +23,21 @@ const NativeDOMException = globalThis.DOMException;
 /** A tool dictionary after Web IDL conversion. */
 export interface ToolDefinition {
   name: string;
+  /** Undefined when the tool has no natural language properties. */
+  properties: ToolProperties | undefined;
+  execute: WebMCP.ToolExecuteCallback<object>;
+  exposedToOrigins: string[];
+  composedUnderAncestorOrigins: string[];
+  signal: AbortSignal | undefined;
+}
+
+/** A NaturalLanguageProperties dictionary after Web IDL conversion. */
+export interface ToolProperties {
   title: string;
   description: string;
-  annotations: WebMCP.ToolAnnotations | undefined;
-  inputSchema: object | undefined;
-  outputSchema: object | undefined;
-  execute: WebMCP.ToolExecuteCallback<object>;
+  annotations: ToolAnnotationHints | undefined;
+  inputSchema: object;
+  outputSchema: object;
 }
 
 interface StoredTool {
@@ -57,6 +65,8 @@ export class DocumentTools {
 
   /** The document's associated ModelContext. */
   readonly modelContext: ModelContextPolyfill;
+  /** The document's associated ToolManager. */
+  readonly toolManager: ToolManagerPolyfill;
   readonly #document: Document;
   readonly #tools = new Map<string, StoredTool>();
   // Only a document that was active when this was created has a bridge.
@@ -65,30 +75,28 @@ export class DocumentTools {
   private constructor(owner: Document) {
     this.#document = owner;
     this.modelContext = new ModelContextPolyfill(this);
+    this.toolManager = new ToolManagerPolyfill(this);
     const view = activeWindow(owner);
     if (!view) {
       return;
     }
     this.#frames = new FrameBridge(view, {
       getTools: (callerOrigin) => this.#exposedTools(callerOrigin),
-      execute: (callerOrigin, toolId, serializedInput, signal) => {
-        // An owner that unloaded or lost the tools permission rejects before any lookup.
-        this.#requireActiveWindow();
-        return this.#executeLocal(toolId, serializedInput, callerOrigin, signal);
-      },
+      execute: (callerOrigin, toolId, serializedInput, signal) =>
+        this.#executeLocal(toolId, serializedInput, callerOrigin, signal),
       changed: () => this.#queueToolChange(),
     });
   }
 
-  async registerTool(
-    { name, title, description, annotations, inputSchema, outputSchema, execute }: ToolDefinition,
-    exposedTo: string[],
-    registrationSignal: AbortSignal | undefined,
-  ): Promise<void> {
-    this.#requireActiveWindow();
-    // The draft checks Permissions Policy before the tool. When a cross-origin parent has to be
-    // asked, the rest of the registration waits for its answer.
-    const frames = this.#allowedFramesNow() ?? (await this.#requireFrames());
+  registerTool({
+    name,
+    properties,
+    execute,
+    exposedToOrigins,
+    composedUnderAncestorOrigins,
+    signal,
+  }: ToolDefinition): Promise<void> {
+    const frames = this.#requireFrames();
     const requireUnusedName = (): void => {
       for (const storedTool of this.#tools.values()) {
         if (storedTool.metadata.name === name) {
@@ -110,73 +118,83 @@ export class DocumentTools {
     }
     // Stripping leading and trailing ASCII whitespace leaves nothing only when every
     // character is ASCII whitespace.
-    const isBlankDescription = /^[\t\n\f\r ]*$/u.test(description);
-    if (isBlankDescription) {
+    if (properties && /^[\t\n\f\r ]*$/u.test(properties.description)) {
       throw new NativeDOMException(
         "A tool description cannot be empty or only ASCII whitespace",
         "InvalidStateError",
       );
     }
     // inputSchema is serialized before outputSchema. Either failure rejects before the signal.
-    const serializedSchema = serializeToolSchema(inputSchema);
-    const serializedOutputSchema = serializeToolSchema(outputSchema);
+    const serializedSchema =
+      properties &&
+      serializeJSONObject(properties.inputSchema, "naturalLanguageProperties.inputSchema");
+    const serializedOutputSchema =
+      properties &&
+      serializeJSONObject(properties.outputSchema, "naturalLanguageProperties.outputSchema");
     // A schema's toJSON() can detach the document or register a tool with this name.
     this.#requireActiveWindow();
     requireUnusedName();
-    registrationSignal?.throwIfAborted();
-    const exposedOrigins = parseOrigins(exposedTo);
+    // Not in the draft: Chromium and WPT follow MCP, where a tool's arguments are always an object.
+    if (serializedSchema !== undefined && !describesObject(serializedSchema)) {
+      throw new TypeError(
+        'naturalLanguageProperties.inputSchema must serialize with "type": "object" at its root',
+      );
+    }
+    signal?.throwIfAborted();
+    const exposedTo = parseOrigins(exposedToOrigins);
+    // The list decides which ancestors a tool may have when the browser's agent uses it. The
+    // polyfill has no such agent, so the list is validated and then has no effect.
+    const allowsAnyAncestor =
+      composedUnderAncestorOrigins.length === 1 && composedUnderAncestorOrigins[0] === "*";
+    if (!allowsAnyAncestor) {
+      parseOrigins(composedUnderAncestorOrigins);
+    }
 
     const toolId = crypto.randomUUID();
     const storedTool: StoredTool = {
       metadata: {
         id: toolId,
         name,
-        title,
-        description,
-        annotations,
+        title: properties?.title ?? "",
+        description: properties?.description ?? "",
+        annotations: properties?.annotations,
         serializedSchema,
         serializedOutputSchema,
       },
       execute,
-      exposedTo: exposedOrigins,
+      exposedTo,
     };
 
-    // Stored with no await since the checks. In the synchronous case this is before returning,
-    // so a later call in the same script sees the name as taken.
+    // Stored before returning, so a later call in the same script sees the name as taken.
     return new Promise<void>((resolve, reject) => {
       // Abort unregisters this registration, never a later one with the same name, and also
       // rejects the registration if it is still pending.
-      registrationSignal?.addEventListener(
+      signal?.addEventListener(
         "abort",
         () => {
           this.#tools.delete(toolId);
-          void frames.notify(exposedOrigins);
-          reject(registrationSignal.reason);
+          void frames.notify(exposedTo);
+          reject(signal.reason);
         },
         { once: true },
       );
 
       this.#tools.set(toolId, storedTool);
-      frames.notify(exposedOrigins).then(resolve, reject);
+      frames.notify(exposedTo).then(resolve, reject);
     });
   }
 
   // The draft's tools ready state is read only by browser agent observations, which have no
-  // counterpart here, so the polyfill keeps none. The observable effects remain: the thrown errors,
+  // counterpart here, so the polyfill keeps none. The observable effects remain: the thrown error,
   // and reacting to the promise, which marks it as handled.
   waitForToolsUntil(readinessPromise: Promise<unknown>): void {
     this.#requireActiveWindow();
-    // A cross-origin ancestor answers only by message, which a synchronous method cannot await.
-    if (readAncestorToolsPolicy(this.#document) === false) {
-      throw executionError("NotAllowedError");
-    }
 
-    reactToPromise(readinessPromise, () => {});
+    markAsHandled(readinessPromise);
   }
 
   async getTools(fromOrigins: string[]): Promise<WebMCP.Tool[]> {
-    this.#requireActiveWindow();
-    const frames = await this.#requireFrames();
+    const frames = this.#requireFrames();
     const requestedOrigins = parseOrigins(fromOrigins);
 
     const snapshots = await frames.getTools(requestedOrigins);
@@ -191,50 +209,37 @@ export class DocumentTools {
 
     // The draft creates the Tool objects and resolves from a queued task.
     return new Promise((resolve) => {
-      queueTask(() => resolve(snapshots.map(createTool)));
+      queueTask(() => resolve(snapshots.map((snapshot) => createTool(snapshot, this))));
     });
   }
 
-  // The caller is this document. `inputObject` arrives unconverted: its check follows the checks
-  // of this document and of the Tool's origin.
-  async executeTool(
+  // The caller is this document. The steps up to the first asynchronous one throw, and
+  // Tool.execute() returns a promise that is already rejected with what they throw.
+  executeTool(
     target: ToolState,
-    inputObject: unknown,
+    inputObject: object,
     callerSignal: AbortSignal | undefined,
   ): Promise<string> {
     this.#requireActiveWindow();
-    // A Tool's origin is the serialization of its registering document's; an opaque one is "null".
-    if (target.origin === "null") {
-      throw new NativeDOMException(
-        "Tools registered by documents with an opaque origin cannot be executed",
-        "NotSupportedError",
-      );
-    }
-    if (!isObject(inputObject)) {
-      throw new TypeError("inputObject must be an object");
-    }
-
-    const serializedInput = serializeJSONObject(inputObject);
+    const serializedInput = serializeJSONObject(inputObject, "inputObject");
+    const callerWindow = this.#requireActiveWindow();
     const targetWindow = activeSource(target);
     if (!targetWindow) {
       throw executionError("InvalidStateError");
     }
     callerSignal?.throwIfAborted();
-    const frames = await this.#requireFrames();
-    callerSignal?.throwIfAborted();
-    const callerWindow = this.#requireActiveWindow();
-    if (targetWindow !== callerWindow) {
-      return frames.execute(
-        targetWindow,
-        target.origin,
-        target.documentId,
-        target.id,
-        serializedInput,
-        callerSignal,
-      );
-    }
 
-    return this.#executeLocal(target.id, serializedInput, callerWindow.origin, callerSignal);
+    if (targetWindow === callerWindow) {
+      return this.#executeLocal(target.id, serializedInput, callerWindow.origin, callerSignal);
+    }
+    return this.#requireFrames().execute(
+      targetWindow,
+      target.origin,
+      target.documentId,
+      target.id,
+      serializedInput,
+      callerSignal,
+    );
   }
 
   #executeLocal(
@@ -247,10 +252,8 @@ export class DocumentTools {
       callerSignal?.throwIfAborted();
       const callbackController = new AbortController();
       // The draft's local pending tool execution: it exists from invocation until the callback
-      // settles or the call is cancelled, and a late cancellation must not abort or report it.
+      // settles or the call is cancelled, and a late cancellation must not abort it.
       let callbackPending = false;
-      // Known once the tool is found; a cancellation before then dispatches no event.
-      let toolName = "";
 
       const onCallerAbort = (): void => {
         reject(callerSignal!.reason);
@@ -262,7 +265,6 @@ export class DocumentTools {
           }
           callbackPending = false;
           callbackController.abort();
-          this.modelContext.dispatchEvent(new ToolCancelEvent("toolcancel", { toolName }));
         });
       };
 
@@ -281,6 +283,9 @@ export class DocumentTools {
           return;
         }
 
+        // Serializing runs author code, which can unload this document. The draft then drops the
+        // outcome, which needs no check: tasks queued in an unloaded document never run, and the
+        // frame bridge rejects a caller in another document with AbortError.
         try {
           const serializedResult = serializeJSON(value);
           queueTask(() => {
@@ -294,12 +299,6 @@ export class DocumentTools {
       const rejectCallback = (): void => rejectExecution("OperationError");
 
       const dispatchTool = (): void => {
-        if (callerSignal?.aborted) {
-          return;
-        }
-
-        // executeTool() and #respond() checked Permissions Policy, which cannot change while the
-        // document lives, so only an unloaded document remains to reject here.
         const ownerWindow = activeWindow(this.#document);
         if (!ownerWindow) {
           rejectExecution("AbortError");
@@ -312,7 +311,6 @@ export class DocumentTools {
           rejectExecution("NotFoundError");
           return;
         }
-        toolName = storedTool.metadata.name;
 
         // executeTool() guarantees a JSON object string; a malformed cross-frame message has no
         // draft counterpart and rejects as OperationError.
@@ -338,12 +336,6 @@ export class DocumentTools {
         } catch {
           rejectCallback();
         }
-
-        // The draft fires toolactivated after invoking the callback, so listeners observe its
-        // synchronous effects. If the callback detached this document, DOM's inner invoke skips
-        // every listener because the context's relevant global is no longer fully active.
-        // Listener exceptions are reported, not thrown.
-        this.modelContext.dispatchEvent(new ToolActivatedEvent("toolactivated", { toolName }));
       };
 
       callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
@@ -354,33 +346,17 @@ export class DocumentTools {
   #requireActiveWindow(): Window {
     const view = activeWindow(this.#document);
     if (!view) {
-      throw new NativeDOMException("The document is not active.", "InvalidStateError");
-    }
-
-    // Synchronous where the browser exposes the policy; FrameBridge.allowed() covers the rest.
-    if (readToolsPolicy(this.#document) === false) {
-      throw executionError("NotAllowedError");
+      throw new NativeDOMException("The document is not active", "InvalidStateError");
     }
     return view;
   }
 
-  // The bridge when its policy is known without asking another frame, or undefined.
-  #allowedFramesNow(): FrameBridge | undefined {
-    const frames = this.#frames;
-    const allowed = frames?.allowedNow();
-    if (allowed === false) {
-      throw executionError("NotAllowedError");
-    }
-    return allowed ? frames : undefined;
-  }
-
-  async #requireFrames(): Promise<FrameBridge> {
-    const frames = this.#frames;
-    if (!frames || !(await frames.allowed())) {
-      throw executionError("NotAllowedError");
-    }
+  #requireFrames(): FrameBridge {
     this.#requireActiveWindow();
-    return frames;
+    if (!this.#frames) {
+      throw executionError("InvalidStateError");
+    }
+    return this.#frames;
   }
 
   #exposedTools(callerOrigin: string): ToolMetadata[] {
@@ -417,18 +393,20 @@ function serializeJSON(value: unknown): string {
   return result;
 }
 
-function serializeToolSchema(schema: object | undefined): string | undefined {
-  return schema === undefined ? undefined : serializeJSONObject(schema);
-}
-
-function serializeJSONObject(value: object): string {
-  const result = serializeJSON(value);
-  // An object's toJSON() can return a JSON primitive such as 1 or null, which parses
+function serializeJSONObject(value: object, name: string): string {
+  const result = JSON.stringify(value);
+  // An object's toJSON() can return undefined, or a JSON primitive such as 1 or null, which parses
   // back to a non-object. Consumers parse schemas and inputs as objects, so reject here.
-  if (!isObject(JSON.parse(result))) {
-    throw new TypeError("Value must serialize to a JSON object or array");
+  if (result === undefined || !isObject(JSON.parse(result))) {
+    throw new TypeError(`${name} must serialize to a JSON object`);
   }
   return result;
+}
+
+// Only an own "type" counts: a page can add one to Object.prototype.
+function describesObject(schema: string): boolean {
+  const root: { type?: unknown } = JSON.parse(schema);
+  return Object.hasOwn(root, "type") && root.type === "object";
 }
 
 function parseOrigins(origins: string[]): string[] {
@@ -436,12 +414,15 @@ function parseOrigins(origins: string[]): string[] {
     // A blob: URL carries its creator's origin.
     const origin = URL.parse(value)?.origin;
     if (origin === undefined) {
-      throw new NativeDOMException("Invalid origin", "SecurityError");
+      throw new NativeDOMException(`Invalid origin: ${value}`, "SecurityError");
     }
     // An opaque origin, such as a file: URL's, serializes as "null" and does not parse.
     const url = URL.parse(origin);
     if (!url || !isPotentiallyTrustworthy(url)) {
-      throw new NativeDOMException("Origin is not potentially trustworthy", "SecurityError");
+      throw new NativeDOMException(
+        `Origin is not potentially trustworthy: ${value}`,
+        "SecurityError",
+      );
     }
     return origin;
   });
@@ -450,19 +431,14 @@ function parseOrigins(origins: string[]): string[] {
 // https://w3c.github.io/webappsec-secure-contexts/#is-origin-trustworthy
 // Scheme and host checks cannot recognize browser-specific trusted origins.
 function isPotentiallyTrustworthy({ protocol, hostname }: URL): boolean {
-  if (["https:", "wss:"].includes(protocol)) {
-    return true;
-  }
-  const isLoopback =
+  return (
+    ["https:", "wss:"].includes(protocol) ||
     hostname === "[::1]" ||
     // URL canonicalizes numeric hosts; exclude domains such as 127.example.test.
-    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
-  const isLocalhost =
-    hostname === "localhost" ||
-    hostname === "localhost." ||
-    hostname.endsWith(".localhost") ||
-    hostname.endsWith(".localhost.");
-  return ["http:", "ws:"].includes(protocol) && (isLoopback || isLocalhost);
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname) ||
+    // Also with a trailing dot.
+    /(^|\.)localhost\.?$/.test(hostname)
+  );
 }
 
 // Message tasks approximate the WebMCP task source. Chained zero-delay timers are clamped to

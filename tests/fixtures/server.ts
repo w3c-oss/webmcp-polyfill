@@ -21,9 +21,8 @@ const startupHtml = `<!doctype html>
 <script src="/auto.js"></script>
 <script>
   (async () => {
-    const context = document.modelContext;
-    await context.registerTool({ name: "startup", description: "Startup", execute: () => "startup" });
-    const tools = await context.getTools();
+    await window.toolManager.registerTool({ name: "startup", execute: () => "startup" });
+    const tools = await document.modelContext.getTools();
     document.documentElement.dataset.tools = tools.map((tool) => tool.name).join(",");
   })();
 </script>`;
