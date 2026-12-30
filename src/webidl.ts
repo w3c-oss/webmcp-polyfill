@@ -16,6 +16,7 @@ const defineProperty = Object.defineProperty;
 
 // Detached windows may stop exposing these bindings.
 export const NativeDOMException = globalThis.DOMException;
+export const nativeStructuredClone = globalThis.structuredClone;
 
 // Web IDL defines the attributes of a [Global] interface on the object itself. `origin` is
 // [Replaceable]: a page's global variable of that name takes its place.
@@ -208,13 +209,17 @@ async function rejectWith(reason: unknown): Promise<never> {
  *
  * Every own string-keyed property of `prototype` is a member.
  *
+ * @param parent The interface object of the inherited interface, if there is one.
  * @see https://webidl.spec.whatwg.org/#es-interfaces
  */
-export function defineInterface(name: string, prototype: object): () => never {
+export function defineInterface(name: string, prototype: object, parent?: object): () => never {
   const interfaceObject = function (): never {
     throw new TypeError("Illegal constructor");
   };
   Object.defineProperty(interfaceObject, "prototype", { value: prototype, writable: false });
+  if (parent) {
+    Object.setPrototypeOf(interfaceObject, parent);
+  }
   Object.defineProperty(prototype, "constructor", {
     value: interfaceObject,
     configurable: true,

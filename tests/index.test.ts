@@ -16,8 +16,9 @@ test("operations and attributes reject invalid receivers before reading argument
   const outcome = await page.evaluate(async () => {
     const manager = window.toolManager!;
     const source = new ToolSource(window);
-    await manager.registerTool({ name: "x", execute: () => null });
+    await manager.registerTool({ name: "x", execute: () => Promise.reject("reason") });
     const tool = source.tools[0]!;
+    const rejection = await tool.execute().catch((error: unknown) => error);
     let reads = 0;
     // The first member registerTool() reads, and the only one execute() reads from its options.
     const argument = {
@@ -41,6 +42,7 @@ test("operations and attributes reject invalid receivers before reading argument
       ["tools", source, getter(ToolSource.prototype, "tools")],
       ["source", source, getter(ToolSource.prototype, "source")],
       ["onchange", source, getter(ToolSource.prototype, "onchange")],
+      ["cause", rejection, getter(ToolExecutionError.prototype, "cause")],
     ] as const) {
       for (const [receiverName, receiver] of [
         // Another interface's object is as invalid a receiver as any other object.
@@ -537,6 +539,7 @@ test("installs once, and defines only the draft's interfaces and window.toolMana
     const interfaces = [];
     for (const [interfaceObject, parent, parentPrototype] of [
       [Tool, Function.prototype, Object.prototype],
+      [ToolExecutionError, DOMException, DOMException.prototype],
       [ToolManager, Function.prototype, Object.prototype],
       [ToolSource, EventTarget, EventTarget.prototype],
     ] as const) {
@@ -586,6 +589,7 @@ test("installs once, and defines only the draft's interfaces and window.toolMana
   expect(result.interfaces).toEqual(
     [
       { name: "Tool", length: 0, members: toolMembers },
+      { name: "ToolExecutionError", length: 0, members: ["cause"] },
       { name: "ToolManager", length: 0, members: ["registerTool", "waitForToolsUntil"] },
       { name: "ToolSource", length: 1, members: ["onchange", "source", "tools"] },
     ].map((expected) => ({
@@ -605,6 +609,7 @@ test("installs once, and defines only the draft's interfaces and window.toolMana
   const readGlobals = (): unknown[] => [
     window.toolManager,
     Tool,
+    ToolExecutionError,
     ToolManager,
     ToolSource,
     Object.getOwnPropertyDescriptor(window, "toolManager")!.get,
@@ -616,7 +621,7 @@ test("installs once, and defines only the draft's interfaces and window.toolMana
     ([before, after]) => after.map((value, index) => value === before[index]),
     [initial, current] as const,
   );
-  expect(kept).toEqual(Array(5).fill(true));
+  expect(kept).toEqual(Array(6).fill(true));
 });
 
 for (const existing of ["toolManager", "ToolSource"]) {
@@ -633,7 +638,7 @@ for (const existing of ["toolManager", "ToolSource"]) {
       });
       return {
         kept: Reflect.get(window, name) === native,
-        defined: ["toolManager", "Tool", "ToolManager", "ToolSource"].filter(
+        defined: ["toolManager", "Tool", "ToolExecutionError", "ToolManager", "ToolSource"].filter(
           (global) => global in window,
         ),
       };
@@ -1110,7 +1115,7 @@ test("uses dictionary coercion without retaining or binding the tool object", as
     title: "\ufffd",
     description: "true",
     annotations: { audienceHint: "unknown", effectHint: "none", outputTrustHint: "unknown" },
-    result: "true",
+    result: true,
   });
 });
 
@@ -1251,7 +1256,7 @@ test("registerTool() checks the name again after serializing the schemas", async
     return { sameName, results: await Promise.all(source.tools.map((tool) => tool.execute())) };
   });
 
-  expect(outcome).toEqual({ sameName: ["InvalidStateError", "resolved"], results: ['"inner"'] });
+  expect(outcome).toEqual({ sameName: ["InvalidStateError", "resolved"], results: ["inner"] });
 });
 
 test("registerTool() checks the document again after serializing the schemas", async ({ page }) => {

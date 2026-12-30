@@ -7,9 +7,12 @@ import type { WebMCP } from "webmcp-types";
 import { FrameBridge, activeWindow, type SourceTools } from "./frames.js";
 import {
   executionError,
+  type ExecutionOutcome,
   type NaturalLanguageMetadata,
   type ToolMetadata,
+  type ToolValue,
 } from "./messages.js";
+import { captureToolRejection, createToolExecutionError } from "./tool-execution-error.js";
 import { ToolManagerPolyfill } from "./tool-manager.js";
 import { activeSource, createTool, type ToolState } from "./tool.js";
 import {
@@ -17,6 +20,7 @@ import {
   addAbortSteps,
   isObject,
   markAsHandled,
+  nativeStructuredClone,
   originOf,
 } from "./webidl.js";
 
@@ -246,10 +250,14 @@ export class DocumentTools {
     target: ToolState,
     inputObject: object,
     callerSignal: AbortSignal | undefined,
-  ): Promise<string> {
+  ): Promise<unknown> {
     this.#requireActiveWindow();
-    // Serializing runs the caller's getters, which can detach this document.
-    const input = serializeJSONObject(inputObject, "inputObject");
+    // A tool that the browser's agent can call takes JSON. Any other takes what postMessage()
+    // can send. Either copy runs the caller's getters, which can detach this document.
+    // Only the former has an inputSchema.
+    const input: ToolValue = target.inputSchema
+      ? { json: serializeJSONObject(inputObject, "inputObject") }
+      : { clone: nativeStructuredClone(inputObject) };
     const callerWindow = this.#requireActiveWindow();
     const targetWindow = activeSource(target);
     // An active document has a bridge.
@@ -265,19 +273,19 @@ export class DocumentTools {
     callerSignal?.throwIfAborted();
 
     if (targetWindow === callerWindow) {
-      return this.#executeLocal(originOf(callerWindow), target.id, input, callerSignal);
+      return deliver(this.#executeLocal(originOf(callerWindow), target.id, input, callerSignal));
     }
-    return this.#frames.execute(targetWindow, target, input, callerSignal);
+    return deliver(this.#frames.execute(targetWindow, target, input, callerSignal));
   }
 
   // The owner is this document. The call starts and settles in tasks; an abort settles it at once.
   #executeLocal(
     callerOrigin: string,
     toolId: string,
-    input: string,
+    input: ToolValue,
     callerSignal: AbortSignal | undefined,
-  ): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
+  ): Promise<ExecutionOutcome> {
+    return new Promise<ExecutionOutcome>((resolve, reject) => {
       const removeAbortSteps = addAbortSteps(callerSignal, reject);
       // An outcome that is on its way loses to an abort.
       const settleFromTask = (settle: () => void): void =>
@@ -288,22 +296,22 @@ export class DocumentTools {
 
       queueTask(() => {
         this.#runTool(callerOrigin, toolId, input, callerSignal).then(
-          (result) => settleFromTask(() => resolve(result)),
+          (outcome) => settleFromTask(() => resolve(outcome)),
           (error: unknown) => settleFromTask(() => reject(error)),
         );
       });
     });
   }
 
-  // Serializing a result runs author code, which can unload this document. The draft then drops
-  // the outcome, which needs no check: tasks queued in an unloaded document never run, and the
-  // frame bridge rejects a caller in another document with AbortError.
+  // Copying a result or a rejection runs author code, which can unload this document. The draft
+  // then drops the outcome, which needs no check: tasks queued in an unloaded document never run,
+  // and the frame bridge rejects a caller in another document with AbortError.
   async #runTool(
     callerOrigin: string,
     toolId: string,
-    input: string,
+    input: ToolValue,
     callerSignal: AbortSignal | undefined,
-  ): Promise<string> {
+  ): Promise<ExecutionOutcome> {
     const ownerWindow = activeWindow(this.#document);
     if (!ownerWindow) {
       throw executionError("AbortError");
@@ -314,10 +322,12 @@ export class DocumentTools {
     if (!storedTool || !isExposedTo(storedTool, originOf(ownerWindow), callerOrigin)) {
       throw executionError("NotFoundError");
     }
-    // Tool.execute() sends the JSON of an object. Another document's message that does not has no
-    // draft counterpart and rejects as OperationError.
-    const inputObject: unknown = JSON.parse(input);
-    if (!isObject(inputObject)) {
+    // Tool.execute() sends JSON to a tool with natural language properties, and a structured clone
+    // of an object to any other. Another document's message that does neither has no draft
+    // counterpart and rejects as OperationError.
+    const asJSON = "json" in input;
+    const inputObject: unknown = asJSON ? JSON.parse(input.json) : input.clone;
+    if (asJSON !== (storedTool.metadata.properties !== undefined) || !isObject(inputObject)) {
       throw executionError("OperationError");
     }
 
@@ -325,10 +335,15 @@ export class DocumentTools {
     // A cancelled call must not run the author's toJSON() or getters.
     callerSignal?.throwIfAborted();
     if (callback.status === "rejected") {
-      throw executionError("OperationError");
+      return { rejection: captureToolRejection(callback.reason) };
     }
+    const { value } = callback;
     try {
-      return serializeJSON(callback.value);
+      // JSON cannot represent undefined, which a callback that returns nothing fulfills with.
+      const result = asJSON
+        ? { json: serializeJSON(value === undefined ? null : value) }
+        : { clone: nativeStructuredClone(value) };
+      return { result };
     } catch {
       throw executionError("OperationError");
     }
@@ -493,6 +508,17 @@ async function runCallback(
     settled = true;
     stopForwarding();
   }
+}
+
+// Settles Tool.execute() in the caller's realm. An async function's promise comes from %Promise%,
+// whatever the page has done to Promise.
+async function deliver(execution: Promise<ExecutionOutcome>): Promise<unknown> {
+  const outcome = await execution;
+  if ("rejection" in outcome) {
+    throw createToolExecutionError(outcome.rejection);
+  }
+  const { result } = outcome;
+  return "json" in result ? JSON.parse(result.json) : result.clone;
 }
 
 // Description, then inputSchema, then outputSchema: the draft's order.
