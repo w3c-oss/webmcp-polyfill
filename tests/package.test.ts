@@ -48,8 +48,11 @@ try {
     "dist/frames.js",
     "dist/index.d.ts",
     "dist/index.js",
+    "dist/legacy.d.ts",
+    "dist/legacy.js",
     "dist/messages.d.ts",
     "dist/messages.js",
+    "dist/polyfill-legacy.js",
     "dist/polyfill.js",
     "dist/tool-execution-error.d.ts",
     "dist/tool-execution-error.js",
@@ -164,6 +167,7 @@ try {
     `
       import { installWebMCP } from '@w3c/webmcp-polyfill';
       import '@w3c/webmcp-polyfill/auto';
+      import '@w3c/webmcp-polyfill/legacy';
       installWebMCP();
     `,
   ]);

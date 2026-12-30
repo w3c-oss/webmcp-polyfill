@@ -5,7 +5,7 @@ API; track missing behavior as implementation work. Use the official `webmcp-typ
 dependency; do not duplicate its declarations. Document browser restrictions with
 evidence for the affected behavior.
 No MCP server, MCP transport, extension product, navigator aliases, or legacy API
-compatibility belongs here.
+compatibility belongs here, except the registration-only `src/legacy.ts`.
 
 ## Before changing behavior
 

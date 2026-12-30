@@ -85,6 +85,29 @@ The package also ships a standalone build at `dist/polyfill.js`. Load it before 
 
 It installs `window.toolManager` and `ToolSource` as soon as it runs.
 
+### Legacy `document.modelContext`
+
+Earlier drafts registered tools on `document.modelContext`. If your page still does, load the legacy entry until you have moved to `window.toolManager`:
+
+```ts
+if (isSecureContext && !("modelContext" in document)) {
+  await import("@w3c/webmcp-polyfill/legacy");
+}
+```
+
+It installs the polyfill, then defines `document.modelContext` with only `registerTool()` and `waitForToolsUntil()`, which call `window.toolManager`. The script build is `dist/polyfill-legacy.js`. If the page also uses `window.toolManager`, keep the import under [Usage](#usage) too.
+
+`registerTool()` takes the earlier flat dictionary and moves `title`, `description` and the schemas into `naturalLanguageProperties`. An `inputSchema` that is missing or has no `type` gets `type: "object"`; one with another `type` is rejected. A missing `outputSchema` becomes `{}`. The options move into the tool, where `exposedTo` is `exposedToOrigins`. Each boolean hint that is `true` becomes an enum hint; the others stay `"unknown"`:
+
+| Earlier hint | Becomes |
+| --- | --- |
+| `readOnlyHint` | `effectHint: "none"` |
+| `consequentialHint` (wins over `readOnlyHint`) | `effectHint: "consequential"` |
+| `untrustedContentHint` | `outputTrustHint: "untrusted"` |
+| `debugging` | `audienceHint: "developer"` |
+
+There are no events, `getTools()` or `executeTool()`: pages that list or execute tools need `ToolSource` and `Tool.execute()`. The entry is temporary and will be removed ([#29](https://github.com/w3c-oss/webmcp-polyfill/issues/29)).
+
 ### Frameworks
 
 - [Angular](https://github.com/w3c-oss/webmcp-polyfill/blob/main/docs/frameworks/angular.md)

@@ -66,4 +66,4 @@ Tool names are unique per document: `registerTool()` rejects if the name is alre
 
 Angular 22 ships its own [WebMCP support](https://angular.dev/ai/webmcp). It is experimental, so it can change outside major versions.
 
-Its `provideExperimentalWebMcpTools()` and `declareExperimentalWebMcpTool()` still use `document.modelContext`, which the draft has removed, so they do not register with this polyfill. Use `window.toolManager` as shown above.
+Its `provideExperimentalWebMcpTools()` and `declareExperimentalWebMcpTool()` still use `document.modelContext`, which the draft has removed. To use them, import `@w3c/webmcp-polyfill/legacy` in `main.ts` instead of `@w3c/webmcp-polyfill/auto`. Otherwise use `window.toolManager` as shown above.

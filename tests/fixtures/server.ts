@@ -40,14 +40,20 @@ const pages: Record<string, string> = {
   "/startup": startupHtml,
 };
 
+const scripts: Record<string, string> = {
+  "/auto.js": "../../dist/polyfill.js",
+  "/legacy.js": "../../dist/polyfill-legacy.js",
+  "/app.js": "./app.js",
+};
+
 createServer(async (request, response) => {
   const path = new URL(request.url ?? "/", "http://localhost").pathname;
   response.setHeader("Cache-Control", "no-store");
   const page = pages[path];
+  const scriptPath = scripts[path];
 
   try {
-    if (path === "/auto.js" || path === "/app.js") {
-      const scriptPath = path === "/auto.js" ? "../../dist/polyfill.js" : "./app.js";
+    if (scriptPath) {
       const source = await readFile(new URL(scriptPath, import.meta.url));
       response.setHeader("Content-Type", "text/javascript");
       response.end(source);
