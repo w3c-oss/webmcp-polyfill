@@ -1,11 +1,9 @@
-const context = document.modelContext;
 const manager = window.toolManager;
 const countOutput = document.getElementById("count");
 const registrationStatus = document.getElementById("status");
 const executionResult = document.getElementById("result");
 const amountInput = document.getElementById("amount");
 if (
-  !context ||
   !manager ||
   !countOutput ||
   !registrationStatus ||
@@ -18,6 +16,7 @@ if (
 /** @type {AbortController | undefined} */
 let registration;
 let count = 0;
+const tools = new ToolSource(window);
 
 const register = async () => {
   if (registration && !registration.signal.aborted) {
@@ -59,7 +58,7 @@ document.getElementById("unregister")?.addEventListener("click", () => {
 });
 document.getElementById("execute")?.addEventListener("click", async () => {
   try {
-    const [tool] = await context.getTools();
+    const [tool] = tools.tools;
     if (!tool) {
       throw new Error("The counter tool is not registered");
     }

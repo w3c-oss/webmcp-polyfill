@@ -19,7 +19,8 @@ export default defineConfig({
       name: "chromium",
       use: {
         browserName: "chromium",
-        launchOptions: { args: ["--disable-features=WebMCP,WebMCPv2"] },
+        // Cross-origin frames run in processes of their own, as in Chrome on desktop.
+        launchOptions: { args: ["--disable-features=WebMCP,WebMCPv2", "--site-per-process"] },
       },
     },
     { name: "firefox", use: { browserName: "firefox" } },

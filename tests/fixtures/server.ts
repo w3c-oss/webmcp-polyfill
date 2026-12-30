@@ -15,27 +15,17 @@ const appHtml = `<!doctype html>
 <script src="/auto.js"></script>
 <script type="module" src="/app.js"></script>`;
 
+// Tracks its parent's tools, or its own as a top-level document, and registers in its first task.
 const startupHtml = `<!doctype html>
 <meta charset="utf-8">
 <title>WebMCP startup</title>
 <script src="/auto.js"></script>
 <script>
-  (async () => {
-    await window.toolManager.registerTool({ name: "startup", execute: () => "startup" });
-    const tools = await document.modelContext.getTools();
-    document.documentElement.dataset.tools = tools.map((tool) => tool.name).join(",");
-  })();
-</script>`;
-
-// Discovery starts before installation's peer announcements can receive replies.
-const startupDiscoveryHtml = `<!doctype html>
-<meta charset="utf-8">
-<title>WebMCP startup discovery</title>
-<script src="/auto.js"></script>
-<script>
-  document.modelContext.getTools().then((tools) => {
-    document.documentElement.dataset.tools = tools.map((tool) => tool.name).join(",");
-  });
+  const source = new ToolSource(window.parent);
+  source.onchange = () => {
+    document.documentElement.dataset.tools = source.tools.map((tool) => tool.name).join(",");
+  };
+  window.toolManager.registerTool({ name: "startup", execute: () => "startup" });
 </script>`;
 
 const blankHtml = "<!doctype html><title>WebMCP test</title>";
@@ -48,7 +38,6 @@ const pages: Record<string, string> = {
   "/frame": frameHtml,
   "/opaque": frameHtml,
   "/startup": startupHtml,
-  "/startup-discovery": startupDiscoveryHtml,
 };
 
 createServer(async (request, response) => {

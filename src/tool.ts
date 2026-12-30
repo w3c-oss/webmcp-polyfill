@@ -5,7 +5,8 @@
 
 import type { WebMCP } from "webmcp-types";
 import type { DocumentTools } from "./document-tools.js";
-import { activeWindow } from "./frames.js";
+import { activeWindow, type SourceTools } from "./frames.js";
+import type { ToolMetadata } from "./messages.js";
 import {
   defineInterface,
   isObject,
@@ -14,8 +15,8 @@ import {
   readDictionary,
 } from "./webidl.js";
 
-/** One registration found by getTools(), and the document that registered it. */
-export interface ToolSnapshot {
+/** A Tool's associated members. The source and its document are held weakly where they can be. */
+export interface ToolState {
   /** The registration's tool id. No interface exposes it; documents send it to each other. */
   id: string;
   /** Identifies the registering document, so a navigated window is not mistaken for it. */
@@ -28,20 +29,14 @@ export interface ToolSnapshot {
   annotations: WebMCP.ToolAnnotations | null;
   /** The serialized origin of the registering document. */
   origin: string;
-  source: Window;
+  source: SourceReference;
   /** The registering document, when this document can read it; cross-origin ones cannot be read. */
-  sourceDocument: Document | undefined;
+  sourceDocument: WeakRef<Document> | undefined;
 }
 
 /** A reference that WeakRef satisfies; see referToSource() for when it is strong instead. */
 interface SourceReference {
   deref(): Window | undefined;
-}
-
-/** A Tool's associated members. The source document is a weak reference. */
-export interface ToolState extends Omit<ToolSnapshot, "source" | "sourceDocument"> {
-  source: SourceReference;
-  sourceDocument: WeakRef<Document> | undefined;
 }
 
 /**
@@ -51,7 +46,7 @@ export interface ToolState extends Omit<ToolSnapshot, "source" | "sourceDocument
  */
 class ToolPolyfill implements WebMCP.Tool {
   readonly #state: ToolState;
-  // The discovering document's, which is the document this Tool executes for.
+  // The document whose ToolSource listed this Tool, which is the document it executes for.
   readonly #documentTools: DocumentTools;
 
   constructor(state: ToolState, documentTools: DocumentTools) {
@@ -108,11 +103,26 @@ class ToolPolyfill implements WebMCP.Tool {
   }
 }
 
-/** Creates a Tool in this realm. Each call creates a new object, even for the same registration. */
-export function createTool(snapshot: ToolSnapshot, documentTools: DocumentTools): WebMCP.Tool {
-  const { source, sourceDocument, ...members } = snapshot;
+/**
+ * Creates a Tool in this realm for one of the tools that a document exposes to this one.
+ * Each call creates a new object, even for the same registration.
+ */
+export function createTool(
+  { documentId, origin, source, sourceDocument }: SourceTools,
+  { id, name, properties }: ToolMetadata,
+  documentTools: DocumentTools,
+): WebMCP.Tool {
   const state: ToolState = {
-    ...members,
+    id,
+    documentId,
+    name,
+    title: properties?.title ?? "",
+    description: properties?.description ?? "",
+    inputSchema: properties ? JSON.parse(properties.inputSchema) : null,
+    outputSchema: properties ? JSON.parse(properties.outputSchema) : null,
+    // Each Tool gets its own annotations object.
+    annotations: properties?.annotations ? { ...properties.annotations } : null,
+    origin,
     source: referToSource(source),
     sourceDocument: sourceDocument && new WeakRef(sourceDocument),
   };

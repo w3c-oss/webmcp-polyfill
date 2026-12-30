@@ -1,6 +1,6 @@
 # WebMCP polyfill
 
-A polyfill for [WebMCP](https://webmachinelearning.github.io/webmcp/), the API that lets web pages expose tools to browser agents: pages register tools on `window.toolManager`, and discover them through `document.modelContext`. It follows the draft from the [Web Machine Learning Community Group](https://www.w3.org/groups/cg/webmachinelearning/), uses types from [webmcp-types](https://github.com/webmachinelearning/webmcp-types), and has no runtime JavaScript dependencies.
+A polyfill for [WebMCP](https://webmachinelearning.github.io/webmcp/), the API that lets web pages expose tools to browser agents: pages register tools on `window.toolManager`, and list the tools of a window with `ToolSource`. It follows the draft from the [Web Machine Learning Community Group](https://www.w3.org/groups/cg/webmachinelearning/), uses types from [webmcp-types](https://github.com/webmachinelearning/webmcp-types), and has no runtime JavaScript dependencies.
 
 WebMCP is a Community Group draft, not a W3C Standard, and it is still changing. Expect this package to change with it.
 
@@ -20,15 +20,17 @@ Load the polyfill before you register tools. To avoid downloading it in browsers
 with native WebMCP support, import it conditionally:
 
 ```ts
-if (isSecureContext && !("modelContext" in document)) {
+if (isSecureContext && !Object.hasOwn(globalThis, "toolManager")) {
   await import("@w3c/webmcp-polyfill/auto");
 }
 
 const manager = window.toolManager;
-const context = document.modelContext;
-if (!manager || !context) {
+if (!manager) {
   throw new Error("window.toolManager is unavailable");
 }
+
+// Lists this window's tools, and fires "change" whenever the list changes.
+const source = new ToolSource(window);
 
 const registration = new AbortController();
 await manager.registerTool({
@@ -48,8 +50,11 @@ await manager.registerTool({
   signal: registration.signal,
 });
 
-const tools = await context.getTools();
-const pageTitleTool = tools.find((tool) => tool.name === "page-title");
+// A browser's own ToolSource may list the tool only after registerTool() has resolved.
+if (source.tools.length === 0) {
+  await new Promise((resolve) => source.addEventListener("change", resolve, { once: true }));
+}
+const pageTitleTool = source.tools.find((tool) => tool.name === "page-title");
 if (!pageTitleTool) {
   throw new Error("The page-title tool is unavailable");
 }
@@ -61,7 +66,7 @@ console.log(result);
 registration.abort();
 ```
 
-If you'd rather install it yourself, call `installWebMCP()` from `@w3c/webmcp-polyfill`. Neither entry point does anything in a browser that already has `document.modelContext` or `window.toolManager`, so a browser with only one of them does not get the other.
+If you'd rather install it yourself, call `installWebMCP()` from `@w3c/webmcp-polyfill`. Neither entry point does anything in a browser that already has `window.toolManager` or `ToolSource`.
 
 ### Script tag
 
@@ -72,7 +77,7 @@ The package also ships a standalone build at `dist/polyfill.js`. Load it before 
 <script src="/assets/app.js"></script>
 ```
 
-It installs `window.toolManager` and `document.modelContext` as soon as it runs.
+It installs `window.toolManager` and `ToolSource` as soon as it runs.
 
 ### Frameworks
 
@@ -81,19 +86,27 @@ It installs `window.toolManager` and `document.modelContext` as soon as it runs.
 
 ## Frames
 
-Load the polyfill in each frame. Same-origin tools are visible by default, including those in parents and siblings. `getTools()` returns [`Tool`](https://webmachinelearning.github.io/webmcp/#tool-interface) objects. `Tool.execute()` runs the tool in the frame that registered it, so frames can register the same name. Each `Tool` refers to one registration: once that tool is unregistered, or its document navigates away, executing the `Tool` rejects, even if a new tool has the same name.
+Load the polyfill in each frame. `new ToolSource(otherWindow)` lists the tools of the document in another window, such as `iframe.contentWindow`, `window.parent` or the result of `window.open()`, and keeps listing them as that window navigates. Its `tools` start out empty and arrive with the first `change` event:
 
-For cross-origin tools, register the tool with `exposedToOrigins: [callerOrigin]`, and discover it with `getTools({ fromOrigins: [toolOrigin] })`. Same-origin tools are still included in that result.
+```ts
+// contentWindow is null only while the iframe is not in a document.
+const source = new ToolSource(iframe.contentWindow!, { fromOrigins: ["https://tools.example"] });
+source.addEventListener("change", () => {
+  console.log(source.tools.map((tool) => tool.name));
+});
+```
 
-Initial discovery waits up to 500 ms for existing frames. Requests use `MessageChannel` after checking the peer's source and origin; callbacks run in their owning frame. Cancellation preserves the caller's reason and sends the callback a default `AbortError`.
+A same-origin document's tools are always listed. A cross-origin document's tools are listed only when it registered them with `exposedToOrigins: [yourOrigin]` and you name its origin in `fromOrigins`.
+
+`tools` holds [`Tool`](https://webmachinelearning.github.io/webmcp/#tool-interface) objects. `Tool.execute()` runs the tool in the frame that registered it, so frames can register the same name. Each `Tool` refers to one registration: once that tool is unregistered, or its document navigates away, executing the `Tool` rejects, even if a new tool has the same name. A window in another tab or popup can be listed, but its tools cannot be executed.
 
 ## Implementation status
 
-Declarative forms are not implemented. Nothing connects the polyfill to a browser's agent, so nothing acts on `waitForToolsUntil()`, `composedUnderAncestorOrigins` or the annotation hints. As in Chromium, `registerTool()` requires `"type": "object"` in `inputSchema`. Discovery through `document.modelContext` and JSON string results follow an older draft and will change. [TESTING.md](https://github.com/w3c-oss/webmcp-polyfill/blob/main/TESTING.md) lists the other differences from the draft. Until [webmcp-types#22](https://github.com/webmachinelearning/webmcp-types/pull/22) is released, the types come from a pinned commit of it.
+Declarative forms are not implemented. Nothing connects the polyfill to a browser's agent, so nothing acts on `waitForToolsUntil()`, `composedUnderAncestorOrigins` or the annotation hints. As in Chromium, `registerTool()` requires `"type": "object"` in `inputSchema`. [TESTING.md](https://github.com/w3c-oss/webmcp-polyfill/blob/main/TESTING.md) lists the other differences from the draft. Until [webmcp-types#22](https://github.com/webmachinelearning/webmcp-types/pull/22) is released, the types come from a pinned commit of it.
 
 `Tool.execute()` accepts an object and returns a JSON-serialized result. Omitted or `undefined` input defaults to a fresh empty object. Callbacks must validate their inputs; schema inference provides TypeScript checks only.
 
-A failed execution rejects with the draft's `DOMException` name, such as `NotFoundError` or `OperationError`, rather than the callback's own error.
+A failed execution rejects with a `DOMException`, such as `NotFoundError` or `OperationError`, never with the callback's own error.
 
 Breaking API changes ship with notes: in minor releases while the version is 0.x, in majors after 1.0.
 

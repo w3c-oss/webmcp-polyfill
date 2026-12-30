@@ -5,23 +5,24 @@
 
 import type { WebMCP } from "webmcp-types";
 import { DocumentTools } from "./document-tools.js";
-import { modelContextConstructor } from "./model-context.js";
 import { toolManagerConstructor } from "./tool-manager.js";
+import { toolSourceConstructor } from "./tool-source.js";
 import { toolConstructor } from "./tool.js";
 export type { WebMCP } from "webmcp-types";
 
 /**
  * Install WebMCP in the current window.
  *
- * Defines `window.toolManager`, for registering tools, and `document.modelContext`, for
- * discovering them as `Tool` objects to execute. Does nothing outside a secure browser context,
- * or when the browser already has either one. Call before registering tools in each frame;
- * repeated calls preserve existing contexts and registrations.
+ * Defines `window.toolManager`, for registering tools, and `ToolSource`, for tracking the tools of
+ * a window as `Tool` objects to execute. Does nothing outside a secure browser context, or when
+ * the browser already has `window.toolManager` or `ToolSource`. That includes a partial native
+ * implementation. Call before registering tools in each frame; repeated calls preserve existing
+ * registrations.
  *
- * Installing joins cross-frame discovery: the window listens for the polyfill's messages and
- * announces itself to the other frames of its tree.
+ * Installing joins tool tracking between windows: the window listens for the polyfill's messages
+ * and announces itself to the other frames of its tree and to its opener.
  *
- * @throws {TypeError} If the window or Document prototype prevents installation.
+ * @throws {TypeError} If the window prevents installation.
  * @example
  * import { installWebMCP } from "@w3c/webmcp-polyfill";
  * installWebMCP();
@@ -33,26 +34,21 @@ export function installWebMCP(): void {
   if (typeof document === "undefined" || !globalThis.isSecureContext) {
     return;
   }
-  // `in` would also find an element with this name on the window.
-  if ("modelContext" in document || Object.hasOwn(globalThis, "toolManager")) {
+  // `in` would also find an element with one of these names.
+  if (Object.hasOwn(globalThis, "toolManager") || Object.hasOwn(globalThis, "ToolSource")) {
     return;
   }
 
-  const documentPrototype = Document.prototype;
-  const getDefaultView = Object.getOwnPropertyDescriptor(documentPrototype, "defaultView")!.get!;
   const interfaceObjects = {
-    ModelContext: modelContextConstructor,
     Tool: toolConstructor,
     ToolManager: toolManagerConstructor,
+    ToolSource: toolSourceConstructor,
   };
   const canDefineGlobal = (name: string): boolean => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
     return descriptor ? descriptor.configurable === true : Object.isExtensible(globalThis);
   };
-  if (
-    !Object.isExtensible(documentPrototype) ||
-    ![...Object.keys(interfaceObjects), "toolManager"].every(canDefineGlobal)
-  ) {
+  if (![...Object.keys(interfaceObjects), "toolManager"].every(canDefineGlobal)) {
     throw new TypeError("Cannot install WebMCP on this realm");
   }
 
@@ -60,22 +56,9 @@ export function installWebMCP(): void {
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
   }
 
-  // A method is non-constructible; defaultView supplies the native Document brand check.
-  const { getModelContext } = {
-    getModelContext(this: Document) {
-      getDefaultView.call(this);
-      return DocumentTools.of(this).modelContext;
-    },
-  };
-  Object.defineProperty(getModelContext, "name", { value: "get modelContext" });
-  Object.defineProperty(documentPrototype, "modelContext", {
-    configurable: true,
-    enumerable: true,
-    get: getModelContext,
-  });
-
   // Web IDL defines the attributes of a [Global] interface on the object itself.
   const getWindowDocument = Object.getOwnPropertyDescriptor(globalThis, "document")!.get!;
+  // A method is non-constructible.
   const { getToolManager } = {
     getToolManager(this: Window | null | undefined): WebMCP.ToolManager | undefined {
       // Read on each call: this realm's Window gets a new document when its initial about:blank
@@ -100,6 +83,6 @@ export function installWebMCP(): void {
     get: getToolManager,
   });
 
-  // Frames must answer discovery even before their first local API call.
-  void document.modelContext;
+  // A window answers the documents that track it even before its first local API call.
+  DocumentTools.of(document);
 }
