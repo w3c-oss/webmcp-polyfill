@@ -43,3 +43,13 @@ test("loading the polyfill keeps the browser's own context, tool manager and Too
     installed: "function",
   });
 });
+
+test("the legacy entry leaves the browser's document.modelContext", async ({ page }) => {
+  await page.goto("/");
+  const original = await page.evaluateHandle(() => document.modelContext);
+  await page.addScriptTag({ url: "/legacy.js" });
+
+  // A browser that has only window.toolManager has nothing to leave.
+  const kept = (context: unknown): boolean => !context || document.modelContext === context;
+  expect(await page.evaluate(kept, original)).toBe(true);
+});
